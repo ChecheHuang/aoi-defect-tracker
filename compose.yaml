@@ -16,5 +16,19 @@ services:
       retries: 30
       start_period: 30s
 
+  api:
+    build:
+      context: .
+      dockerfile: src/AoiTracker.Api/Dockerfile
+    environment:
+      ConnectionStrings__Aoi: User Id=aoi;Password=${APP_USER_PASSWORD};Data Source=oracle:1521/FREEPDB1
+      # 啟動時自動套用 migration，clone 下來就能直接跑
+      Database__MigrateOnStartup: "true"
+    ports:
+      - "5080:8080"
+    depends_on:
+      oracle:
+        condition: service_healthy
+
 volumes:
   oracle-data:

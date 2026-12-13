@@ -1,0 +1,97 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import VChart from 'vue-echarts'
+import { use } from 'echarts/core'
+import { BarChart, LineChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+import { ApiError, excelUrl, getDefects, getYield, type DefectCount, type YieldSummary } from '../api'
+import DateRange from '../components/DateRange.vue'
+import { addDays, DEFECT_LABELS, formatPercent, taipeiToday } from '../format'
+
+use([LineChart, BarChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
+
+const today = taipeiToday()
+const range = reactive({ from: addDays({ date: today, days: -6 }), to: today })
+const byDay = ref<YieldSummary[]>([])
+const byMachine = ref<YieldSummary[]>([])
+const defects = ref<DefectCount[]>([])
+const error = ref('')
+
+async function load() {
+  error.value = ''
+  try {
+    ;[byDay.value, byMachine.value, defects.value] = await Promise.all([
+      getYield({ ...range, groupBy: 'Day' }),
+      getYield({ ...range, groupBy: 'Machine' }),
+      getDefects(range),
+    ])
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : '載入失敗'
+  }
+}
+
+const percentAxis = { type: 'value', min: (v: { min: number }) => Math.floor(v.min * 100) / 100, max: 1, axisLabel: { formatter: (v: number) => formatPercent(v) } }
+
+const yieldChart = computed(() => ({
+  tooltip: { trigger: 'axis', valueFormatter: (v: number) => formatPercent(v) },
+  // ECharts 6 圖例預設在下方，會壓到 X 軸日期，明確放到上方
+  legend: { data: ['AOI 良率', '實際良率'], top: 0 },
+  grid: { left: 64, right: 24, top: 40, bottom: 32 },
+  xAxis: { type: 'category', data: byDay.value.map((d) => d.group) },
+  yAxis: percentAxis,
+  series: [
+    { name: 'AOI 良率', type: 'line', data: byDay.value.map((d) => d.aoiYield) },
+    { name: '實際良率', type: 'line', data: byDay.value.map((d) => d.actualYield) },
+  ],
+}))
+
+const defectChart = computed(() => ({
+  tooltip: { trigger: 'axis' },
+  grid: { left: 64, right: 24, top: 24, bottom: 32 },
+  xAxis: { type: 'category', data: defects.value.map((d) => DEFECT_LABELS[d.defectType]) },
+  yAxis: { type: 'value', name: '片數' },
+  series: [{ type: 'bar', data: defects.value.map((d) => d.count) }],
+}))
+
+watch(range, load)
+onMounted(load)
+</script>
+
+<template>
+  <section>
+    <h2>良率報表</h2>
+    <form class="filters" @submit.prevent>
+      <DateRange v-model:from="range.from" v-model:to="range.to" />
+      <a class="button primary" :href="excelUrl(range)" download>匯出 Excel</a>
+    </form>
+
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+
+    <div class="grid">
+      <div class="card">
+        <h3>每日良率（台灣日期）</h3>
+        <VChart class="chart" :option="yieldChart" autoresize />
+      </div>
+      <div class="card">
+        <h3>缺陷分佈</h3>
+        <VChart class="chart" :option="defectChart" autoresize />
+      </div>
+    </div>
+
+    <h3>各機台</h3>
+    <table>
+      <thead>
+        <tr><th>機台</th><th>總片數</th><th>AOI NG</th><th>待複判</th><th>真不良</th><th>誤判</th><th>AOI 良率</th><th>實際良率</th><th>誤判率</th></tr>
+      </thead>
+      <tbody>
+        <tr v-for="m in byMachine" :key="m.group">
+          <td>{{ m.group }}</td><td>{{ m.total }}</td><td>{{ m.aoiNg }}</td><td>{{ m.pending }}</td>
+          <td>{{ m.confirmedDefect }}</td><td>{{ m.falseCall }}</td>
+          <td>{{ formatPercent(m.aoiYield) }}</td><td><b>{{ formatPercent(m.actualYield) }}</b></td><td>{{ formatPercent(m.falseCallRate) }}</td>
+        </tr>
+        <tr v-if="!byMachine.length"><td colspan="9" class="muted">這段期間沒有資料</td></tr>
+      </tbody>
+    </table>
+  </section>
+</template>
