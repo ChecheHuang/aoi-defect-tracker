@@ -1,0 +1,147 @@
+# AOI 不良品追蹤系統 — 規格 v1.0
+
+> 狀態：2026-12-13 審核通過，開始實作。
+> 目的：模擬光電產線的 AOI（自動光學檢測）結果管理，練習 C#／ASP.NET Core、EF Core、Oracle，並展示資料匯入、報表與系統整合。
+
+## 1. 情境
+
+產線上每台 AOI 機台檢測完一批面板，會輸出一份 CSV。品保人員要：
+
+1. 把 CSV 匯入系統。
+2. 查詢被判為不良（NG）的面板，人工複判是「真不良」還是「誤判」。
+3. 看每天、每台機台的良率與缺陷分佈，匯出 Excel 報表給主管。
+4. 讓 MES／ERP 透過 API 查詢良率與不良紀錄。
+
+## 2. 範圍
+
+| MVP 要做 | MVP 不做 |
+|---|---|
+| CSV 匯入（含驗證與錯誤回報） | 登入與權限（之後再加） |
+| 不良品查詢、篩選、分頁 | 即時串接真實機台 |
+| 人工複判（真不良／誤判） | 圖片儲存與瑕疵影像檢視 |
+| 良率報表＋匯出 Excel | 多語系 |
+| 對外 REST API＋Swagger | 部署到雲端（先跑在本機 Docker） |
+
+## 3. 資料模型
+
+### Machine（機台）
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| Id | int | PK |
+| Code | string(20) | 機台代碼，例 `AOI-01`，唯一 |
+| Line | string(20) | 產線，例 `L1` |
+
+### InspectionBatch（一次匯入）
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| Id | int | PK |
+| FileName | string | 原始檔名 |
+| ImportedAt | DateTime | 匯入時間 |
+| TotalRows | int | 檔案總列數 |
+| AcceptedRows | int | 成功匯入列數 |
+
+### InspectionResult（一片面板的一次檢測）
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| Id | long | PK |
+| BatchId | int | FK → InspectionBatch |
+| MachineId | int | FK → Machine |
+| PanelSerial | string(30) | 面板序號 |
+| InspectedAt | DateTime | 檢測時間 |
+| AoiVerdict | enum | `OK`／`NG`（機台判定） |
+| DefectType | enum? | NG 才有：`Scratch` 刮傷、`Particle` 異物、`Mura` 色不均、`DeadPixel` 壞點、`Other` |
+| ReviewStatus | enum | `NotRequired`（OK 片）／`Pending`／`ConfirmedDefect` 真不良／`FalseCall` 誤判 |
+| ReviewedBy | string? | 複判人員 |
+| ReviewedAt | DateTime? | 複判時間 |
+| ReviewNote | string? | 備註 |
+
+**唯一鍵**：`(PanelSerial, InspectedAt, MachineId)`，避免同一筆資料重複匯入。
+
+### 良率定義
+- **AOI 良率** = AOI 判 OK 片數 ÷ 總片數
+- **實際良率** = （AOI 判 OK＋複判為誤判）÷ 總片數；尚未複判的 NG 片暫時算不良
+- **誤判率** = 誤判片數 ÷ 已複判的 NG 片數
+
+## 4. CSV 格式
+
+```csv
+machine_code,panel_serial,inspected_at,verdict,defect_type
+AOI-01,P20261213-0001,2026-12-13T08:15:02,OK,
+AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
+```
+
+驗證規則（每列獨立驗證，錯的列略過、記錄原因，其餘照常匯入）：
+- `machine_code` 必須是已存在的機台
+- `inspected_at` 必須是 ISO 8601 時間
+- `verdict` 只能是 `OK`／`NG`
+- `verdict=NG` 時 `defect_type` 必填且需為合法值；`OK` 時必須空白
+- 跟資料庫已存在的唯一鍵重複時略過（算「重複」而非錯誤）
+
+匯入結果回傳：總列數、成功數、重複數、錯誤清單（第幾列、原因）。
+
+## 5. 功能與 API
+
+| # | 功能 | API |
+|---|---|---|
+| F1 | 匯入 CSV | `POST /api/batches`（multipart 上傳）→ 匯入結果 |
+| F2 | 匯入紀錄 | `GET /api/batches` |
+| F3 | 查詢檢測結果 | `GET /api/results?from&to&machine&verdict&defectType&reviewStatus&page&pageSize` |
+| F4 | 人工複判 | `PATCH /api/results/{id}/review`（body：status、reviewedBy、note）；只允許 `Pending` 的 NG 片 |
+| F5 | 良率統計 | `GET /api/reports/yield?from&to&groupBy=day\|machine` |
+| F6 | 缺陷分佈 | `GET /api/reports/defects?from&to&machine` |
+| F7 | 匯出 Excel | `GET /api/reports/yield.xlsx?from&to` → 兩個工作表：良率、缺陷分佈 |
+| F8 | 機台清單 | `GET /api/machines` |
+
+所有 API 由 Swagger（OpenAPI）文件呈現。錯誤統一回傳 RFC 7807 Problem Details。
+
+### 前端（Vue 3）畫面
+1. **匯入頁**：拖放 CSV → 顯示匯入結果與錯誤列。
+2. **不良品清單**：篩選列＋表格＋分頁；點一筆可複判。
+3. **報表頁**：日期區間、良率折線圖、缺陷分佈長條圖、匯出 Excel 按鈕。
+
+## 6. 技術與架構
+
+| 層 | 選擇 |
+|---|---|
+| 後端 | .NET 10、ASP.NET Core Web API（Controllers） |
+| ORM | EF Core＋Oracle 官方 provider（`Oracle.EntityFrameworkCore`），Code-first migration |
+| 資料庫 | Oracle Database Free（Docker：`gvenzl/oracle-free`） |
+| Excel | ClosedXML |
+| 測試 | xUnit |
+| 前端 | Vue 3＋TypeScript＋Vite |
+| 本機環境 | Docker Compose（Oracle＋API） |
+
+### 分層（純函式與 I/O 分開）
+
+```
+src/
+  AoiTracker.Domain/        純邏輯，無 I/O：實體、列舉、CSV 列驗證、良率計算
+  AoiTracker.Infrastructure/ EF Core DbContext、migration、Oracle 設定
+  AoiTracker.Api/           Controllers、DTO、Swagger、Excel 匯出（I/O 都在這層與 Infrastructure）
+tests/
+  AoiTracker.Domain.Tests/  CSV 驗證、良率計算的單元測試（不需要資料庫）
+web/                        Vue 3 前端
+```
+
+- CSV 解析與驗證、良率與誤判率計算寫成**純函式**，放在 Domain，用單元測試覆蓋。
+- 資料庫讀寫、檔案上傳、Excel 輸出放在外層。
+
+## 7. 種子資料
+
+- 3 台機台：`AOI-01`、`AOI-02`（L1）、`AOI-03`（L2）。
+- 附一支產生器腳本：產生 7 天、每天每台約 500 片的 CSV，NG 率約 3～8%，放在 `samples/`，方便展示。
+
+## 8. 完成標準（MVP）
+
+1. `docker compose up` 後能起 Oracle＋API，Swagger 可用。
+2. 匯入 `samples/` 的 CSV，錯誤列有正確回報。
+3. 能複判 NG 片，報表的實際良率跟著變。
+4. 匯出的 Excel 打得開、數字與 API 一致。
+5. Domain 單元測試全過。
+6. README：情境、架構圖、怎麼跑、截圖、「以 Claude Code 輔助開發，規格見 docs/spec.md」。
+
+## 9. 已決定
+
+1. 前端圖表庫：**ECharts**。
+2. 複判歷史：MVP **只存最後一次**，之後要稽核再加歷史表。
+3. 時區：資料庫**存 UTC**。CSV 的時間視為台灣時間（UTC+8），匯入時轉 UTC；API 回傳 UTC（ISO 8601 含 `Z`），前端顯示時轉台灣時間。報表「依日」分組以台灣日期為準。
