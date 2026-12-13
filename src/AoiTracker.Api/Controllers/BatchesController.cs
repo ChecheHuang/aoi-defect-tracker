@@ -1,0 +1,43 @@
+using System.Text;
+using AoiTracker.Api.Imports;
+using AoiTracker.Infrastructure;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace AoiTracker.Api.Controllers;
+
+[ApiController]
+[Route("api/batches")]
+public class BatchesController(AoiDbContext db, CsvImporter importer) : ControllerBase
+{
+    // 一天一台機台約 500 列、每列約 60 bytes；5 MB 足夠一次匯入多天資料，也能擋掉誤傳的大檔
+    private const long MaxFileBytes = 5 * 1024 * 1024;
+
+    public sealed record BatchDto(int Id, string FileName, DateTime ImportedAtUtc, int TotalRows, int AcceptedRows);
+
+    /// <summary>上傳 AOI 檢測結果 CSV（F1）。錯誤列會略過並回報，其餘照常匯入。</summary>
+    [HttpPost]
+    [RequestSizeLimit(MaxFileBytes)]
+    [ProducesResponseType<ImportResult>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<ImportResult>> Import(IFormFile file, CancellationToken ct)
+    {
+        if (file.Length == 0)
+            return Problem(title: "檔案是空的", statusCode: StatusCodes.Status400BadRequest);
+        if (!file.FileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+            return Problem(title: "只接受 .csv 檔", statusCode: StatusCodes.Status400BadRequest);
+
+        using var reader = new StreamReader(file.OpenReadStream(), Encoding.UTF8);
+        var content = await reader.ReadToEndAsync(ct);
+        return await importer.ImportAsync(fileName: file.FileName, content: content, ct: ct);
+    }
+
+    /// <summary>匯入紀錄，最新的在前（F2）。</summary>
+    [HttpGet]
+    public async Task<IReadOnlyList<BatchDto>> List(CancellationToken ct) =>
+        await db.Batches
+            .OrderByDescending(b => b.ImportedAtUtc)
+            .Take(100)
+            .Select(b => new BatchDto(b.Id, b.FileName, b.ImportedAtUtc, b.TotalRows, b.AcceptedRows))
+            .ToListAsync(ct);
+}
