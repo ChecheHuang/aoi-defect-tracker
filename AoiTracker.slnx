@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AoiTracker.Api/AoiTracker.Api.csproj" />
+    <Project Path="src/AoiTracker.Domain/AoiTracker.Domain.csproj" />
+    <Project Path="src/AoiTracker.Infrastructure/AoiTracker.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AoiTracker.Domain.Tests/AoiTracker.Domain.Tests.csproj" />
+  </Folder>
+</Solution>
