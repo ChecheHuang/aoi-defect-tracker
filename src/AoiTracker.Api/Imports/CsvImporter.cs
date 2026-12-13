@@ -7,10 +7,6 @@ namespace AoiTracker.Api.Imports;
 
 public sealed record ImportResult(int BatchId, string FileName, int TotalRows, int Accepted, int Duplicates, IReadOnlyList<RowError> Errors);
 
-/// <summary>
-/// 匯入流程的 I/O 外殼：讀資料庫、寫資料庫。
-/// 解析與驗證交給純函式 InspectionCsv.Parse，這裡只負責查重複與存檔。
-/// </summary>
 public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
 {
     public async Task<ImportResult> ImportAsync(string fileName, string content, CancellationToken ct)
@@ -18,7 +14,7 @@ public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
         var machineIds = await db.Machines.ToDictionaryAsync(m => m.Code, m => m.Id, ct);
         var outcome = InspectionCsv.Parse(content, machineIds.Keys.ToHashSet());
 
-        // 檔案內自己重複的列只留第一筆
+        // 同一個檔案裡重複的列只留第一筆
         var uniqueInFile = outcome.Rows
             .DistinctBy(r => (r.MachineCode, r.PanelSerial, r.InspectedAtUtc))
             .ToList();
@@ -59,7 +55,7 @@ public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
 
         var serials = rows.Select(r => r.PanelSerial).Distinct().ToList();
         var existing = new List<(int, string, DateTime)>();
-        // Oracle 的 IN 清單上限 1000 筆，分批查詢
+        // Oracle 的 IN 最多 1000 個值
         foreach (var chunk in serials.Chunk(1000))
         {
             var found = await db.Results

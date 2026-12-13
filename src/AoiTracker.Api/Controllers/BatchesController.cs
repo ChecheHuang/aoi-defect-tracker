@@ -10,12 +10,12 @@ namespace AoiTracker.Api.Controllers;
 [Route("api/batches")]
 public class BatchesController(AoiDbContext db, CsvImporter importer) : ControllerBase
 {
-    // 一天一台機台約 500 列、每列約 60 bytes；5 MB 足夠一次匯入多天資料，也能擋掉誤傳的大檔
+    // 一天一台約 500 列 × 60 bytes，5 MB 夠匯入好幾天
     private const long MaxFileBytes = 5 * 1024 * 1024;
 
     public sealed record BatchDto(int Id, string FileName, DateTime ImportedAtUtc, int TotalRows, int AcceptedRows);
 
-    /// <summary>上傳 AOI 檢測結果 CSV（F1）。錯誤列會略過並回報，其餘照常匯入。</summary>
+    /// <summary>上傳 AOI 檢測結果 CSV。錯誤列略過並回報，其餘照常匯入。</summary>
     [HttpPost]
     [RequestSizeLimit(MaxFileBytes)]
     [ProducesResponseType<ImportResult>(StatusCodes.Status200OK)]
@@ -32,7 +32,7 @@ public class BatchesController(AoiDbContext db, CsvImporter importer) : Controll
         return await importer.ImportAsync(fileName: file.FileName, content: content, ct: ct);
     }
 
-    /// <summary>匯入紀錄，最新的在前（F2）。</summary>
+    /// <summary>匯入紀錄，最新的在前。</summary>
     [HttpGet]
     public async Task<IReadOnlyList<BatchDto>> List(CancellationToken ct) =>
         await db.Batches

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// 台灣日期區間（含頭含尾），清單頁與報表頁共用
 const from = defineModel<string>('from', { required: true })
 const to = defineModel<string>('to', { required: true })
 </script>

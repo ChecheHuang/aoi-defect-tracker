@@ -1,6 +1,5 @@
 namespace AoiTracker.Domain.Reports;
 
-/// <summary>計算良率所需的最小資料；讓計算不依賴 EF 實體。</summary>
 public sealed record YieldSample(string MachineCode, DateTime InspectedAtUtc, AoiVerdict Verdict, DefectType? DefectType, ReviewStatus ReviewStatus);
 
 public sealed record YieldSummary(
@@ -23,7 +22,7 @@ public enum YieldGrouping
     Machine,
 }
 
-/// <summary>良率與缺陷分佈計算。純函式，定義見 docs/spec.md §3。</summary>
+// 良率定義見 docs/spec.md §3
 public static class YieldCalculator
 {
     public static YieldSummary Summarize(string group, IReadOnlyCollection<YieldSample> samples)
@@ -44,7 +43,7 @@ public static class YieldCalculator
             ConfirmedDefect: confirmed,
             FalseCall: falseCall,
             AoiYield: Ratio(numerator: aoiOk, denominator: total),
-            // 尚未複判的 NG 片暫時視為不良，所以實際良率只會隨複判往上修正。
+            // 還沒複判的 NG 片先算不良
             ActualYield: Ratio(numerator: aoiOk + falseCall, denominator: total),
             FalseCallRate: reviewed == 0 ? null : Ratio(numerator: falseCall, denominator: reviewed));
     }
@@ -67,7 +66,7 @@ public static class YieldCalculator
 
     private static string GroupKey(YieldGrouping grouping, YieldSample sample) => grouping switch
     {
-        // 依台灣日期分組，避免台灣凌晨 0～8 點的資料被算到前一天
+        // 用台灣日期，不然台灣凌晨 0～8 點的資料會算到前一天
         YieldGrouping.Day => TaiwanTime.DateOf(sample.InspectedAtUtc).ToString("yyyy-MM-dd"),
         YieldGrouping.Machine => sample.MachineCode,
         _ => throw new ArgumentOutOfRangeException(nameof(grouping)),

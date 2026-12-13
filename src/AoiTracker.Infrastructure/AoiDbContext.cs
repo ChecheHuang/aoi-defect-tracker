@@ -10,8 +10,7 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
     public DbSet<InspectionBatch> Batches => Set<InspectionBatch>();
     public DbSet<InspectionResult> Results => Set<InspectionResult>();
 
-    // Oracle 的 TIMESTAMP 不記錄時區，讀回來 Kind 會是 Unspecified；
-    // 資料庫一律存 UTC（spec §9），所以讀取時補回 Kind=Utc，避免序列化成沒有 Z 的時間。
+    // Oracle TIMESTAMP 讀回來 Kind 是 Unspecified，JSON 會少掉結尾的 Z
     private static readonly ValueConverter<DateTime, DateTime> UtcConverter =
         new(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
 
@@ -45,7 +44,7 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             e.Property(r => r.PanelSerial).HasMaxLength(30);
             e.Property(r => r.InspectedAtUtc).HasConversion(UtcConverter);
             e.Property(r => r.ReviewedAtUtc).HasConversion(NullableUtcConverter);
-            // 列舉存成字串，直接查資料庫也看得懂
+            // 存字串，直接查表比較好讀
             e.Property(r => r.AoiVerdict).HasConversion<string>().HasMaxLength(10);
             e.Property(r => r.DefectType).HasConversion<string>().HasMaxLength(20);
             e.Property(r => r.ReviewStatus).HasConversion<string>().HasMaxLength(20);
@@ -55,7 +54,7 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             e.HasOne(r => r.Machine).WithMany().HasForeignKey(r => r.MachineId);
             e.HasOne<InspectionBatch>().WithMany().HasForeignKey(r => r.BatchId);
 
-            // 同一機台同一時間同一片只能有一筆，防止重複匯入（spec §3）
+            // 擋重複匯入
             e.HasIndex(r => new { r.PanelSerial, r.InspectedAtUtc, r.MachineId }).IsUnique();
             e.HasIndex(r => r.InspectedAtUtc);
             e.HasIndex(r => r.ReviewStatus);

@@ -35,7 +35,7 @@ const percentAxis = { type: 'value', min: (v: { min: number }) => Math.floor(v.m
 
 const yieldChart = computed(() => ({
   tooltip: { trigger: 'axis', valueFormatter: (v: number) => formatPercent(v) },
-  // ECharts 6 圖例預設在下方，會壓到 X 軸日期，明確放到上方
+  // ECharts 6 的圖例預設在下面，會壓到日期
   legend: { data: ['AOI 良率', '實際良率'], top: 0 },
   grid: { left: 64, right: 24, top: 40, bottom: 32 },
   xAxis: { type: 'category', data: byDay.value.map((d) => d.group) },

@@ -31,10 +31,7 @@ public class InspectionResult
     public DateTime? ReviewedAtUtc { get; set; }
     public string? ReviewNote { get; set; }
 
-    /// <summary>
-    /// 套用人工複判。複判規則集中在這裡，Controller 不必自己檢查。
-    /// MVP 只保留最後一次複判，但只允許對「待複判」的 NG 片操作，避免誤改已結案的紀錄。
-    /// </summary>
+    // MVP 只存最後一次複判，所以不讓已複判的紀錄被覆蓋
     public void ApplyReview(ReviewDecision decision)
     {
         if (ReviewStatus != ReviewStatus.Pending)
@@ -47,7 +44,6 @@ public class InspectionResult
     }
 }
 
-/// <summary>一次複判的內容；建立時就驗證，之後使用不必再檢查。</summary>
 public sealed record ReviewDecision
 {
     public ReviewStatus Status { get; }

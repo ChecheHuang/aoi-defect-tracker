@@ -3,7 +3,6 @@ using ClosedXML.Excel;
 
 namespace AoiTracker.Api.Reports;
 
-/// <summary>把良率與缺陷分佈寫成 Excel（F7）。數字直接取自 YieldCalculator，確保跟 API 一致。</summary>
 public static class YieldWorkbook
 {
     private const string PercentFormat = "0.00%";

@@ -1,4 +1,4 @@
-// 純函式：顯示用的格式轉換。API 一律回傳 UTC，畫面一律顯示台灣時間（spec §9）。
+// API 回傳 UTC，畫面顯示台灣時間
 import type { DefectType, ReviewStatus } from './api'
 
 const TAIPEI = 'Asia/Taipei'
@@ -20,7 +20,7 @@ export const formatTaipei = (utcIso: string | null): string =>
 export const formatPercent = (ratio: number | null): string =>
   ratio === null ? '—' : `${(ratio * 100).toFixed(2)}%`
 
-/** 台灣今天的日期（yyyy-MM-dd），用 en-CA 是因為它的日期格式剛好是 ISO 形式 */
+// en-CA 的日期格式剛好是 yyyy-MM-dd
 export const taipeiToday = (now: Date = new Date()): string =>
   new Intl.DateTimeFormat('en-CA', { timeZone: TAIPEI }).format(now)
 

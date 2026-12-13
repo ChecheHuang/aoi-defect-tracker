@@ -22,7 +22,6 @@ services:
       dockerfile: src/AoiTracker.Api/Dockerfile
     environment:
       ConnectionStrings__Aoi: User Id=aoi;Password=${APP_USER_PASSWORD};Data Source=oracle:1521/FREEPDB1
-      # 啟動時自動套用 migration，clone 下來就能直接跑
       Database__MigrateOnStartup: "true"
     ports:
       - "5080:8080"

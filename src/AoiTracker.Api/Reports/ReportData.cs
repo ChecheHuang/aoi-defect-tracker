@@ -5,7 +5,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AoiTracker.Api.Reports;
 
-/// <summary>報表的資料讀取：從資料庫撈出區間內的樣本，計算交給 YieldCalculator。</summary>
 public static class ReportData
 {
     public static async Task<IReadOnlyList<YieldSample>> LoadSamplesAsync(

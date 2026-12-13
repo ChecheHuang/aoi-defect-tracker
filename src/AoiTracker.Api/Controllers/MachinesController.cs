@@ -10,7 +10,6 @@ public class MachinesController(AoiDbContext db) : ControllerBase
 {
     public sealed record MachineDto(int Id, string Code, string Line);
 
-    /// <summary>機台清單（F8）。</summary>
     [HttpGet]
     public async Task<IReadOnlyList<MachineDto>> List(CancellationToken ct) =>
         await db.Machines

@@ -24,7 +24,7 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
 
     public sealed record ReviewRequest(ReviewStatus Status, string ReviewedBy, string? Note);
 
-    /// <summary>查詢檢測結果（F3）。日期為台灣日期、含頭含尾。</summary>
+    /// <summary>查詢檢測結果。from、to 是台灣日期，含頭含尾。</summary>
     [HttpGet]
     public async Task<PagedResult<ResultDto>> Query([FromQuery] ResultQuery q, CancellationToken ct)
     {
@@ -52,7 +52,7 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
         return new PagedResult<ResultDto>(items, total, page, pageSize);
     }
 
-    /// <summary>人工複判一片待複判的 NG 面板（F4）。</summary>
+    /// <summary>複判一片待複判的 NG 面板。</summary>
     [HttpPatch("{id:long}/review")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

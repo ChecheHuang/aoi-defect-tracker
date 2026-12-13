@@ -1,5 +1,3 @@
-// 後端 API 的型別與呼叫函式。所有 I/O 集中在這個模組，畫面元件只呼叫這裡的函式。
-
 export type AoiVerdict = 'Ok' | 'Ng'
 export type DefectType = 'Scratch' | 'Particle' | 'Mura' | 'DeadPixel' | 'Other'
 export type ReviewStatus = 'NotRequired' | 'Pending' | 'ConfirmedDefect' | 'FalseCall'
@@ -72,7 +70,7 @@ const toQueryString = (params: object): string =>
       .map(([key, value]) => [key, String(value)]),
   ).toString()
 
-// 後端錯誤一律是 RFC 7807 Problem Details，取 title 當訊息
+// 後端錯誤是 Problem Details，title 就是要給使用者看的訊息
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
   if (!response.ok) {

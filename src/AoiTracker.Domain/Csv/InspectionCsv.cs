@@ -2,7 +2,6 @@ using System.Globalization;
 
 namespace AoiTracker.Domain.Csv;
 
-/// <summary>CSV 裡驗證通過的一列，時間已轉成 UTC。</summary>
 public sealed record InspectionRow(
     int LineNumber,
     string MachineCode,
@@ -15,10 +14,6 @@ public sealed record RowError(int LineNumber, string Reason);
 
 public sealed record ParseOutcome(IReadOnlyList<InspectionRow> Rows, IReadOnlyList<RowError> Errors, int TotalRows);
 
-/// <summary>
-/// AOI 檢測結果 CSV 的解析與驗證。純函式：不讀檔、不查資料庫，
-/// 機台清單由呼叫端傳入，方便單元測試。
-/// </summary>
 public static class InspectionCsv
 {
     public static readonly string[] Header = ["machine_code", "panel_serial", "inspected_at", "verdict", "defect_type"];

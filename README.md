@@ -1,84 +1,53 @@
 # AOI 不良品追蹤系統
 
-模擬光電產線的 AOI（自動光學檢測）結果管理：匯入機台輸出的 CSV、人工複判不良品、統計良率並匯出 Excel 報表，再透過 REST API 提供給 MES／ERP 串接。
+光電產線的 AOI 機台每檢測完一批面板會吐出一份 CSV。這個系統把 CSV 匯入資料庫，讓品保人員複判機台判成 NG 的面板（真的不良，還是誤判），再算出每天、每台機台的良率，匯出 Excel 給主管。MES 或 ERP 可以透過 API 拿同一份資料。
 
-用 **C#／ASP.NET Core＋EF Core＋Oracle** 實作，前端是 Vue 3。以 Claude Code 輔助開發，流程是先寫規格、審過才實作，規格見 [`docs/spec.md`](docs/spec.md)。
+後端是 C# / ASP.NET Core，資料庫用 Oracle，前端用 Vue 3。開發時用 Claude Code 輔助，先寫規格（[docs/spec.md](docs/spec.md)）再實作。
 
 ![良率報表](docs/images/report.png)
 
 ## 功能
 
-| 功能 | 說明 |
-|---|---|
-| CSV 匯入 | 逐列驗證：機台代碼、時間格式、判定值、缺陷類型。錯誤列略過並回報行號與原因，其餘照常匯入；重複資料自動略過 |
-| 不良品查詢 | 依日期、機台、判定、缺陷類型、複判狀態篩選，分頁 |
-| 人工複判 | 把 AOI 判 NG 的面板複判為「真不良」或「誤判」；只能對待複判的 NG 片操作 |
-| 良率報表 | AOI 良率、實際良率（扣除誤判）、誤判率，可依日或依機台統計；缺陷分佈 |
-| Excel 匯出 | 依日良率、依機台良率、缺陷分佈三個工作表，數字與 API 一致 |
-| REST API | 8 支 API，Swagger 文件，錯誤統一為 RFC 7807 Problem Details |
+匯入 CSV 時每一列分開驗證，有問題的列會跳過並回報第幾行、哪裡錯，其他列照常寫入。同一片面板重複匯入會自動略過。
 
-| 匯入與驗證 | 複判 |
+複判只能對還沒複判過的 NG 片做。複判成誤判的面板會被算回良品，所以報表裡有兩種良率：機台判定的 AOI 良率，以及扣掉誤判後的實際良率。
+
+| 匯入 | 複判 |
 |---|---|
 | ![匯入](docs/images/import.png) | ![複判](docs/images/results.png) |
 
-## 架構
+## 實作上的幾個決定
 
-```
-┌──────────────┐    /api     ┌────────────────────────────────────────────┐    ┌──────────────┐
-│  Vue 3 前端   │ ──────────▶ │ AoiTracker.Api（Controllers、匯入、Excel） │ ─▶ │ Oracle 23ai  │
-│ ECharts 圖表  │             │        │                                    │    │   Free       │
-└──────────────┘             │        ▼                                    │    └──────────────┘
-                             │ AoiTracker.Domain（純邏輯，無 I/O）          │           ▲
-                             │  ・CSV 解析與驗證  ・良率計算  ・複判規則    │           │
-                             │ AoiTracker.Infrastructure（EF Core）──────────────────────┘
-                             └────────────────────────────────────────────┘
-```
+CSV 驗證、良率計算和複判規則放在 `AoiTracker.Domain`，這一層不碰資料庫也不讀檔，所以單元測試不用 mock。測試時還抓到一個問題：`Enum.TryParse("2")` 會把數字當成合法的缺陷類型，後來改成只認名稱。
 
-設計重點：
+時間在資料庫裡一律存 UTC。CSV 的時間是產線的台灣時間，匯入時轉換；報表依日統計時用台灣日期分組，不然台灣凌晨 0 到 8 點的資料會被算到前一天。
 
-- **純邏輯與 I/O 分開**：CSV 驗證、良率計算、複判規則都寫在 `Domain`，不碰資料庫和檔案，用 xUnit 直接測，不需要 mock。資料庫讀寫、檔案上傳、Excel 輸出放在外層。
-- **建立時就驗證**：複判內容用 `ReviewDecision.Create` 建立，建立當下就檢查狀態、人員、時間，之後使用的地方不必重複檢查。
-- **時間一律存 UTC**：CSV 的時間視為台灣時間，匯入時轉 UTC；報表「依日」用台灣日期分組，避免台灣凌晨 0～8 點的資料被算到前一天。
-- **防重複匯入**：`(面板序號, 檢測時間, 機台)` 設唯一索引，匯入前先查已存在的資料（Oracle `IN` 清單上限 1000，分批查詢）。
+Oracle 有兩個地方要另外處理。`IN` 最多只能放 1000 個值，所以查重複資料時要分批；`TIMESTAMP` 讀回來不帶時區，要用 EF Core 的 ValueConverter 補上 UTC，不然 API 回傳的時間會少掉結尾的 `Z`。
 
 ## 技術
 
-| 層 | 技術 |
-|---|---|
-| 後端 | .NET 10、ASP.NET Core Web API、Swagger |
-| 資料存取 | EF Core 10＋Oracle 官方 provider、Code-first migration |
-| 資料庫 | Oracle Database 23ai Free（Docker） |
-| 報表 | ClosedXML |
-| 測試 | xUnit |
-| 前端 | Vue 3、TypeScript、Vite、ECharts |
-| 環境 | Docker Compose |
+.NET 10、ASP.NET Core Web API、EF Core 10（Oracle 官方 provider）、Oracle Database 23ai Free、ClosedXML、xUnit。前端是 Vue 3 + TypeScript + Vite，圖表用 ECharts。本機環境用 Docker Compose。
 
 ## 執行
 
-需要 Docker、.NET 10 SDK（只跑 compose 不需要）、Node.js＋pnpm（前端）。
+需要 Docker。只跑 API 不需要另外裝 .NET SDK；前端需要 Node.js 和 pnpm。
 
 ```bash
-# 1. 設定資料庫密碼
-cp .env.example .env          # 編輯 .env，改掉兩個 change-me
+cp .env.example .env          # 把兩個 change-me 改成自己的密碼
+docker compose up -d --build  # Oracle + API，第一次會自動建資料表
+# Swagger: http://localhost:5080/swagger
 
-# 2. 啟動 Oracle＋API（第一次會下載映像檔、自動建立資料表）
-docker compose up -d --build
-# Swagger：http://localhost:5080/swagger
-
-# 3. 啟動前端
 cd web && pnpm install && pnpm dev
 # http://localhost:5173
-
-# 4. 匯入範例資料：在「匯入」頁拖放 samples/ 裡的 CSV
 ```
 
-範例資料由 [`scripts/GenerateSamples.cs`](scripts/GenerateSamples.cs) 產生（7 天 × 3 台機台 × 每天 500 片，固定亂數種子）：
+`samples/` 裡有 7 天、3 台機台的範例 CSV，在匯入頁拖進去就能看到報表。這些檔案是用 `scripts/GenerateSamples.cs` 產生的：
 
 ```bash
 dotnet run scripts/GenerateSamples.cs -- samples 2026-12-13
 ```
 
-### 本機直接跑 API（不用容器）
+不用容器、直接在本機跑 API：
 
 ```bash
 dotnet user-secrets set "ConnectionStrings:Aoi" "User Id=aoi;Password=<APP_USER_PASSWORD>;Data Source=localhost:1521/FREEPDB1" --project src/AoiTracker.Api
@@ -87,28 +56,23 @@ dotnet ef database update --project src/AoiTracker.Infrastructure --startup-proj
 dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 ```
 
-### 測試
-
-```bash
-dotnet test
-```
+測試：`dotnet test`
 
 ## API
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| POST | `/api/batches` | 上傳 CSV（multipart，上限 5 MB） |
+| POST | `/api/batches` | 上傳 CSV（上限 5 MB） |
 | GET | `/api/batches` | 匯入紀錄 |
-| GET | `/api/results` | 查詢檢測結果（`from`、`to` 為台灣日期，含頭含尾） |
-| PATCH | `/api/results/{id}/review` | 人工複判 |
-| GET | `/api/reports/yield` | 良率（`groupBy=Day\|Machine`） |
+| GET | `/api/results` | 查詢檢測結果，`from`、`to` 是台灣日期 |
+| PATCH | `/api/results/{id}/review` | 複判 |
+| GET | `/api/reports/yield` | 良率，`groupBy=Day` 或 `Machine` |
 | GET | `/api/reports/defects` | 缺陷分佈 |
 | GET | `/api/reports/yield.xlsx` | 匯出 Excel |
 | GET | `/api/machines` | 機台清單 |
 
-## 之後可以做的
+錯誤回傳 RFC 7807 Problem Details。
 
-- 登入與角色權限（品保人員才能複判）
-- 複判歷史（稽核軌跡）
-- 瑕疵影像檢視
-- 模擬舊系統：用 WinForms 做一版，再說明遷移到 Web 的過程
+## 還沒做
+
+登入和權限、複判歷史、瑕疵影像。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。

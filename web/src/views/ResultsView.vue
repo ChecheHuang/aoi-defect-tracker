@@ -48,7 +48,6 @@ async function load() {
   }
 }
 
-// 篩選條件改變時回到第一頁
 watch(filters, () => {
   page.value = 1
   load()
@@ -61,7 +60,7 @@ const openReview = (row: InspectionResult) => {
   reviewForm.note = ''
 }
 
-// 用 showModal() 開啟：有背景遮罩、焦點鎖在對話框內、Esc 可關閉
+// 要用 showModal() 才會有遮罩，Esc 也才能關
 watch(reviewing, async (row) => {
   await nextTick()
   if (row && !dialog.value?.open) dialog.value?.showModal()

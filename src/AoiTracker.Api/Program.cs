@@ -21,7 +21,7 @@ builder.Services.AddProblemDetails();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(o => o.SwaggerDoc("v1", new() { Title = "AOI 不良品追蹤 API", Version = "v1" }));
 
-// Vite 開發伺服器的來源；正式環境由反向代理同源提供，不需要 CORS
+// 只給 Vite 開發伺服器用
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
     p.WithOrigins(builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? ["http://localhost:5173"])
      .AllowAnyHeader()
@@ -29,7 +29,7 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
 
 var app = builder.Build();
 
-// 業務規則違反（DomainException）回 400，其餘未預期錯誤回 500，格式都是 RFC 7807 Problem Details
+// DomainException 是使用者輸入違反規則，回 400；其他回 500
 app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 {
     var error = context.Features.Get<IExceptionHandlerFeature>()?.Error;

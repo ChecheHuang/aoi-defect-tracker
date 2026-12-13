@@ -11,7 +11,7 @@ public class ReportsController(AoiDbContext db) : ControllerBase
 {
     private const string XlsxContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-    /// <summary>良率統計（F5），可依日（台灣日期）或依機台分組。</summary>
+    /// <summary>良率，依日（台灣日期）或依機台分組。</summary>
     [HttpGet("yield")]
     public async Task<IReadOnlyList<YieldSummary>> Yield(
         [FromQuery] DateOnly from, [FromQuery] DateOnly to, [FromQuery] YieldGrouping groupBy = YieldGrouping.Day,
@@ -21,7 +21,6 @@ public class ReportsController(AoiDbContext db) : ControllerBase
         return YieldCalculator.GroupBy(grouping: groupBy, samples: samples);
     }
 
-    /// <summary>缺陷分佈（F6）。</summary>
     [HttpGet("defects")]
     public async Task<IReadOnlyList<DefectCount>> Defects(
         [FromQuery] DateOnly from, [FromQuery] DateOnly to, [FromQuery] string? machine = null, CancellationToken ct = default)
@@ -30,7 +29,6 @@ public class ReportsController(AoiDbContext db) : ControllerBase
         return YieldCalculator.DefectDistribution(samples);
     }
 
-    /// <summary>匯出 Excel（F7）：依日良率、依機台良率、缺陷分佈三個工作表。</summary>
     [HttpGet("yield.xlsx")]
     public async Task<IActionResult> ExportExcel([FromQuery] DateOnly from, [FromQuery] DateOnly to, CancellationToken ct = default)
     {
