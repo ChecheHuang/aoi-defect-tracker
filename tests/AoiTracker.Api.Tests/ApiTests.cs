@@ -148,6 +148,16 @@ public sealed class ApiTests(ApiFixture fixture)
             response.Content.Headers.ContentType?.MediaType);
     }
 
+    [Theory]
+    [InlineData("/healthz/live")]
+    [InlineData("/healthz/ready")]
+    public async Task 健康檢查端點回200(string path)
+    {
+        var response = await Client.GetAsync(path);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     private async Task<long> ImportOnePendingNg(string date, string serial)
     {
         var csv = Csv(date, $"AOI-03,{serial},{{d}}T09:00:00,NG,Particle");

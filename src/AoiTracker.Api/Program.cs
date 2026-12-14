@@ -25,6 +25,7 @@ builder.Services
     .AddControllers()
     .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services.AddProblemDetails();
+builder.Services.AddHealthChecks().AddDbContextCheck<AoiDbContext>("database", tags: ["ready"]);
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(o => o.SwaggerDoc("v1", new() { Title = "AOI 不良品追蹤 API", Version = "v1" }));
 
@@ -54,6 +55,9 @@ app.UseSwagger();
 app.UseSwaggerUI();
 app.UseCors();
 app.MapControllers();
+// live：程序有在回應就算活著（給容器重啟判斷用）；ready：連得上資料庫才算就緒（給流量切換判斷用）
+app.MapHealthChecks("/healthz/live", new() { Predicate = _ => false });
+app.MapHealthChecks("/healthz/ready", new() { Predicate = check => check.Tags.Contains("ready") });
 
 if (app.Configuration.GetValue("Database:MigrateOnStartup", defaultValue: false))
 {

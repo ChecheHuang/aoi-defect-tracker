@@ -41,6 +41,7 @@ cp .env.example .env          # 把兩個 change-me 改成自己的密碼
 docker compose up -d --build  # Oracle + API + 前端（Nginx），第一次會自動建資料表
 # 網頁:    http://localhost:8080
 # Swagger: http://localhost:5080/swagger
+# 健康檢查: /healthz/live（程序活著）、/healthz/ready（連得上資料庫）
 ```
 
 Nginx 提供 Vue build 的靜態檔，並把 `/api` 轉發給 API 容器。要改前端的話可以另外跑開發伺服器（需要 Node.js 和 pnpm）：
