@@ -17,28 +17,28 @@ public class ReportsController(AoiDbContext db) : ControllerBase
         [FromQuery] DateOnly from, [FromQuery] DateOnly to, [FromQuery] YieldGrouping groupBy = YieldGrouping.Day,
         [FromQuery] string? machine = null, CancellationToken ct = default)
     {
-        var samples = await ReportData.LoadSamplesAsync(db: db, from: from, to: to, machine: machine, ct: ct);
-        return YieldCalculator.GroupBy(grouping: groupBy, samples: samples);
+        var buckets = await ReportData.LoadBucketsAsync(db: db, from: from, to: to, machine: machine, ct: ct);
+        return YieldCalculator.GroupBy(grouping: groupBy, buckets: buckets);
     }
 
     [HttpGet("defects")]
     public async Task<IReadOnlyList<DefectCount>> Defects(
         [FromQuery] DateOnly from, [FromQuery] DateOnly to, [FromQuery] string? machine = null, CancellationToken ct = default)
     {
-        var samples = await ReportData.LoadSamplesAsync(db: db, from: from, to: to, machine: machine, ct: ct);
-        return YieldCalculator.DefectDistribution(samples);
+        var buckets = await ReportData.LoadBucketsAsync(db: db, from: from, to: to, machine: machine, ct: ct);
+        return YieldCalculator.DefectDistribution(buckets);
     }
 
     [HttpGet("yield.xlsx")]
     public async Task<IActionResult> ExportExcel([FromQuery] DateOnly from, [FromQuery] DateOnly to, CancellationToken ct = default)
     {
-        var samples = await ReportData.LoadSamplesAsync(db: db, from: from, to: to, machine: null, ct: ct);
+        var buckets = await ReportData.LoadBucketsAsync(db: db, from: from, to: to, machine: null, ct: ct);
         var bytes = YieldWorkbook.Build(
             from: from,
             to: to,
-            byDay: YieldCalculator.GroupBy(grouping: YieldGrouping.Day, samples: samples),
-            byMachine: YieldCalculator.GroupBy(grouping: YieldGrouping.Machine, samples: samples),
-            defects: YieldCalculator.DefectDistribution(samples));
+            byDay: YieldCalculator.GroupBy(grouping: YieldGrouping.Day, buckets: buckets),
+            byMachine: YieldCalculator.GroupBy(grouping: YieldGrouping.Machine, buckets: buckets),
+            defects: YieldCalculator.DefectDistribution(buckets));
         return File(bytes, XlsxContentType, $"aoi-yield-{from:yyyyMMdd}-{to:yyyyMMdd}.xlsx");
     }
 }

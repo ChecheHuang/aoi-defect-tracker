@@ -1,6 +1,7 @@
 namespace AoiTracker.Domain.Reports;
 
-public sealed record YieldSample(string MachineCode, DateTime InspectedAtUtc, AoiVerdict Verdict, DefectType? DefectType, ReviewStatus ReviewStatus);
+// 資料庫依（台灣日期、機台、判定、缺陷、複判狀態）GROUP BY 後的一列：Count 片面板有相同的這組屬性
+public sealed record YieldBucket(string MachineCode, DateOnly TaiwanDate, AoiVerdict Verdict, DefectType? DefectType, ReviewStatus ReviewStatus, int Count);
 
 public sealed record YieldSummary(
     string Group,
@@ -25,13 +26,15 @@ public enum YieldGrouping
 // 良率定義見 docs/spec.md §3
 public static class YieldCalculator
 {
-    public static YieldSummary Summarize(string group, IReadOnlyCollection<YieldSample> samples)
+    public static YieldSummary Summarize(string group, IReadOnlyCollection<YieldBucket> buckets)
     {
-        var total = samples.Count;
-        var aoiOk = samples.Count(s => s.Verdict == AoiVerdict.Ok);
-        var pending = samples.Count(s => s.ReviewStatus == ReviewStatus.Pending);
-        var confirmed = samples.Count(s => s.ReviewStatus == ReviewStatus.ConfirmedDefect);
-        var falseCall = samples.Count(s => s.ReviewStatus == ReviewStatus.FalseCall);
+        int CountWhere(Func<YieldBucket, bool> predicate) => buckets.Where(predicate).Sum(b => b.Count);
+
+        var total = buckets.Sum(b => b.Count);
+        var aoiOk = CountWhere(b => b.Verdict == AoiVerdict.Ok);
+        var pending = CountWhere(b => b.ReviewStatus == ReviewStatus.Pending);
+        var confirmed = CountWhere(b => b.ReviewStatus == ReviewStatus.ConfirmedDefect);
+        var falseCall = CountWhere(b => b.ReviewStatus == ReviewStatus.FalseCall);
         var reviewed = confirmed + falseCall;
 
         return new YieldSummary(
@@ -48,27 +51,26 @@ public static class YieldCalculator
             FalseCallRate: reviewed == 0 ? null : Ratio(numerator: falseCall, denominator: reviewed));
     }
 
-    public static IReadOnlyList<YieldSummary> GroupBy(YieldGrouping grouping, IReadOnlyCollection<YieldSample> samples) =>
-        samples
-            .GroupBy(s => GroupKey(grouping: grouping, sample: s))
+    public static IReadOnlyList<YieldSummary> GroupBy(YieldGrouping grouping, IReadOnlyCollection<YieldBucket> buckets) =>
+        buckets
+            .GroupBy(b => GroupKey(grouping: grouping, bucket: b))
             .OrderBy(g => g.Key, StringComparer.Ordinal)
-            .Select(g => Summarize(group: g.Key, samples: g.ToList()))
+            .Select(g => Summarize(group: g.Key, buckets: g.ToList()))
             .ToList();
 
-    public static IReadOnlyList<DefectCount> DefectDistribution(IReadOnlyCollection<YieldSample> samples) =>
-        samples
-            .Where(s => s.DefectType is not null)
-            .GroupBy(s => s.DefectType!.Value)
-            .Select(g => new DefectCount(g.Key, g.Count()))
+    public static IReadOnlyList<DefectCount> DefectDistribution(IReadOnlyCollection<YieldBucket> buckets) =>
+        buckets
+            .Where(b => b.DefectType is not null)
+            .GroupBy(b => b.DefectType!.Value)
+            .Select(g => new DefectCount(g.Key, g.Sum(b => b.Count)))
             .OrderByDescending(d => d.Count)
             .ThenBy(d => d.DefectType)
             .ToList();
 
-    private static string GroupKey(YieldGrouping grouping, YieldSample sample) => grouping switch
+    private static string GroupKey(YieldGrouping grouping, YieldBucket bucket) => grouping switch
     {
-        // 用台灣日期，不然台灣凌晨 0～8 點的資料會算到前一天
-        YieldGrouping.Day => TaiwanTime.DateOf(sample.InspectedAtUtc).ToString("yyyy-MM-dd"),
-        YieldGrouping.Machine => sample.MachineCode,
+        YieldGrouping.Day => bucket.TaiwanDate.ToString("yyyy-MM-dd"),
+        YieldGrouping.Machine => bucket.MachineCode,
         _ => throw new ArgumentOutOfRangeException(nameof(grouping)),
     };
 

@@ -22,6 +22,8 @@ CSV 驗證、良率計算和複判規則放在 `AoiTracker.Domain`，這一層�
 
 時間在資料庫裡一律存 UTC。CSV 的時間是產線的台灣時間，匯入時轉換；報表依日統計時用台灣日期分組，不然台灣凌晨 0 到 8 點的資料會被算到前一天。
 
+報表在資料庫裡彙總：依（台灣日期、機台、判定、缺陷、複判狀態）`GROUP BY` 計數，只傳回幾十列，良率公式再交給 Domain 計算。最早的版本是把每片面板的明細都拉回 API 再算，一週一萬片還好，產線一天幾十萬片時，記憶體和傳輸量都會跟著漲。台灣日期在 SQL 裡算，EF Core 會翻成 `TRUNC("InspectedAtUtc" + NUMTODSINTERVAL(8, 'HOUR'))`。
+
 Oracle 有兩個地方要另外處理。`IN` 最多只能放 1000 個值，所以查重複資料時要分批；`TIMESTAMP` 讀回來不帶時區，要用 EF Core 的 ValueConverter 補上 UTC，不然 API 回傳的時間會少掉結尾的 `Z`。
 
 兩個品保人員可能同時打開同一片 NG 複判。`ReviewStatus` 設成 EF Core 的併發權杖，UPDATE 會多帶 `WHERE "ReviewStatus" = 'Pending'`，後送出的那位更新不到任何列，API 回 409，請他重新查詢，不會默默蓋掉前一個人的判定。用樂觀鎖而不是 `SELECT ... FOR UPDATE`，是因為同一片被兩人搶的機率低，不值得每次複判都鎖列。
