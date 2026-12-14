@@ -57,6 +57,7 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Review(long id, ReviewRequest request, CancellationToken ct)
     {
         var result = await db.Results.FindAsync([id], ct);

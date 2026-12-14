@@ -85,6 +85,7 @@ namespace AoiTracker.Infrastructure.Migrations
                         .HasColumnType("NVARCHAR2(500)");
 
                     b.Property<string>("ReviewStatus")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("NVARCHAR2(20)");

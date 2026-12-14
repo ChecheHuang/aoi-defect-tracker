@@ -24,6 +24,8 @@ CSV 驗證、良率計算和複判規則放在 `AoiTracker.Domain`，這一層�
 
 Oracle 有兩個地方要另外處理。`IN` 最多只能放 1000 個值，所以查重複資料時要分批；`TIMESTAMP` 讀回來不帶時區，要用 EF Core 的 ValueConverter 補上 UTC，不然 API 回傳的時間會少掉結尾的 `Z`。
 
+兩個品保人員可能同時打開同一片 NG 複判。`ReviewStatus` 設成 EF Core 的併發權杖，UPDATE 會多帶 `WHERE "ReviewStatus" = 'Pending'`，後送出的那位更新不到任何列，API 回 409，請他重新查詢，不會默默蓋掉前一個人的判定。用樂觀鎖而不是 `SELECT ... FOR UPDATE`，是因為同一片被兩人搶的機率低，不值得每次複判都鎖列。
+
 ## 技術
 
 .NET 10、ASP.NET Core Web API、EF Core 10（Oracle 官方 provider）、Oracle Database 23ai Free、ClosedXML、xUnit。前端是 Vue 3 + TypeScript + Vite，圖表用 ECharts。本機環境用 Docker Compose。
