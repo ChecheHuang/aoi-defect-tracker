@@ -30,7 +30,7 @@ Oracle 有兩個地方要另外處理。`IN` 最多只能放 1000 個值，所�
 
 ## 技術
 
-.NET 10、ASP.NET Core Web API、EF Core 10（Oracle 官方 provider）、Oracle Database 23ai Free、ClosedXML、xUnit。前端是 Vue 3 + TypeScript + Vite，圖表用 ECharts。本機環境用 Docker Compose。
+.NET 10、ASP.NET Core Web API、EF Core 10（Oracle 或 SQL Server，用設定切換）、Oracle Database 23ai Free／SQL Server 2022、ClosedXML、xUnit。前端是 Vue 3 + TypeScript + Vite，圖表用 ECharts。本機環境用 Docker Compose。
 
 ## 執行
 
@@ -55,6 +55,24 @@ cd web && pnpm install && pnpm dev
 ```bash
 dotnet run scripts/GenerateSamples.cs -- samples 2026-12-13
 ```
+
+## 換成 SQL Server
+
+用 `Database:Provider`（`Oracle` 或 `SqlServer`，預設 Oracle）切換資料庫。兩個 provider 的 migration 分別放在 `src/AoiTracker.Migrations.Oracle`、`src/AoiTracker.Migrations.SqlServer`，API 啟動時依設定指向對應的 migration 專案。
+
+```bash
+# .env 加上 MSSQL_SA_PASSWORD（至少 8 碼，含大小寫、數字、符號）
+docker compose -f compose.sqlserver.yaml up -d --build   # SQL Server + API + 前端
+# 網頁: http://localhost:8080
+```
+
+Oracle 與 SQL Server 兩組 compose 的埠號相同，不要同時啟動。新增 migration 時兩邊各跑一次（舉例是 SQL Server）：
+
+```bash
+Database__Provider=SqlServer dotnet ef migrations add <名稱> --project src/AoiTracker.Migrations.SqlServer --startup-project src/AoiTracker.Api --output-dir Migrations
+```
+
+CI 會用真的 SQL Server 容器套 migration，再匯入範例 CSV 並查報表。
 
 不用容器、直接在本機跑 API：
 

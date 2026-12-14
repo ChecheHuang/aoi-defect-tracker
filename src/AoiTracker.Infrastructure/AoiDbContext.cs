@@ -10,7 +10,7 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
     public DbSet<InspectionBatch> Batches => Set<InspectionBatch>();
     public DbSet<InspectionResult> Results => Set<InspectionResult>();
 
-    // Oracle TIMESTAMP 讀回來 Kind 是 Unspecified，JSON 會少掉結尾的 Z
+    // Oracle TIMESTAMP、SQL Server datetime2 讀回來 Kind 是 Unspecified，JSON 會少掉結尾的 Z
     private static readonly ValueConverter<DateTime, DateTime> UtcConverter =
         new(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
 

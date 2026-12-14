@@ -10,7 +10,14 @@ var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("Aoi")
     ?? throw new InvalidOperationException("缺少連線字串 ConnectionStrings:Aoi（本機用 dotnet user-secrets 設定，見 README）");
 
-builder.Services.AddDbContext<AoiDbContext>(options => options.UseOracle(connectionString));
+// Database:Provider 決定用哪個資料庫；migration 放在各 provider 自己的專案，用 MigrationsAssembly 指過去
+var provider = builder.Configuration.GetValue("Database:Provider", defaultValue: "Oracle");
+builder.Services.AddDbContext<AoiDbContext>(options => _ = provider switch
+{
+    "Oracle" => options.UseOracle(connectionString, o => o.MigrationsAssembly("AoiTracker.Migrations.Oracle")),
+    "SqlServer" => options.UseSqlServer(connectionString, o => o.MigrationsAssembly("AoiTracker.Migrations.SqlServer")),
+    _ => throw new InvalidOperationException($"不支援的 Database:Provider「{provider}」，請用 Oracle 或 SqlServer"),
+});
 builder.Services.AddScoped<CsvImporter>();
 builder.Services.AddSingleton(TimeProvider.System);
 

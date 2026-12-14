@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -20,6 +20,8 @@
   <ItemGroup>
     <ProjectReference Include="..\AoiTracker.Domain\AoiTracker.Domain.csproj" />
     <ProjectReference Include="..\AoiTracker.Infrastructure\AoiTracker.Infrastructure.csproj" />
+    <ProjectReference Include="..\AoiTracker.Migrations.Oracle\AoiTracker.Migrations.Oracle.csproj" />
+    <ProjectReference Include="..\AoiTracker.Migrations.SqlServer\AoiTracker.Migrations.SqlServer.csproj" />
   </ItemGroup>
 
 </Project>

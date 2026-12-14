@@ -1,0 +1,42 @@
+# SQL Server 版：docker compose -f compose.sqlserver.yaml up -d --build
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?請在 .env 設定 MSSQL_SA_PASSWORD（至少 8 碼，含大小寫、數字、符號）}
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  api:
+    build:
+      context: .
+      dockerfile: src/AoiTracker.Api/Dockerfile
+    environment:
+      Database__Provider: SqlServer
+      ConnectionStrings__Aoi: Server=mssql;Database=aoi;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True
+      Database__MigrateOnStartup: "true"
+    ports:
+      - "5080:8080"
+    depends_on:
+      mssql:
+        condition: service_healthy
+
+  web:
+    build:
+      context: web
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+
+volumes:
+  mssql-data:

@@ -2,7 +2,7 @@
 
 #nullable disable
 
-namespace AoiTracker.Infrastructure.Migrations
+namespace AoiTracker.Migrations.Oracle
 {
     /// <inheritdoc />
     public partial class ReviewStatusConcurrencyToken : Migration

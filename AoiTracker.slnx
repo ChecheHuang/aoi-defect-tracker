@@ -3,6 +3,8 @@
     <Project Path="src/AoiTracker.Api/AoiTracker.Api.csproj" />
     <Project Path="src/AoiTracker.Domain/AoiTracker.Domain.csproj" />
     <Project Path="src/AoiTracker.Infrastructure/AoiTracker.Infrastructure.csproj" />
+    <Project Path="src/AoiTracker.Migrations.Oracle/AoiTracker.Migrations.Oracle.csproj" />
+    <Project Path="src/AoiTracker.Migrations.SqlServer/AoiTracker.Migrations.SqlServer.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AoiTracker.Domain.Tests/AoiTracker.Domain.Tests.csproj" />

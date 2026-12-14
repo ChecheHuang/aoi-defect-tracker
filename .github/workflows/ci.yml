@@ -37,3 +37,50 @@ jobs:
           push: false
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  # 用真的 SQL Server 套 migration，再打 API 確認匯入、查詢、報表可用
+  sqlserver:
+    runs-on: ubuntu-latest
+    env:
+      # 只給這次執行用的暫時密碼（符合 SQL Server 複雜度規則）
+      MSSQL_SA_PASSWORD: Ci-${{ github.run_id }}-aA1!
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: ${{ env.MSSQL_SA_PASSWORD }}
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: 等 SQL Server 就緒
+        run: |
+          for i in $(seq 1 60); do
+            (echo > /dev/tcp/127.0.0.1/1433) 2>/dev/null && break
+            sleep 2
+          done
+          sleep 15
+      - name: 啟動 API（自動套 migration）
+        run: |
+          dotnet run --project src/AoiTracker.Api -c Release --urls http://localhost:5080 > api.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:5080/api/machines && exit 0
+            sleep 2
+          done
+          cat api.log
+          exit 1
+        env:
+          Database__Provider: SqlServer
+          Database__MigrateOnStartup: "true"
+          ConnectionStrings__Aoi: Server=localhost;Database=aoi;User Id=sa;Password=${{ env.MSSQL_SA_PASSWORD }};TrustServerCertificate=True
+      - name: 匯入範例 CSV 並查報表
+        run: |
+          curl -sf -F "file=@samples/aoi-20261207.csv" http://localhost:5080/api/batches
+          curl -sf "http://localhost:5080/api/reports/yield?from=2026-12-07&to=2026-12-07&groupBy=machine"
+          curl -sf "http://localhost:5080/api/results?from=2026-12-07&to=2026-12-07" > /dev/null
+      - if: failure()
+        run: cat api.log
