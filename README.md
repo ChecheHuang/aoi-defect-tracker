@@ -1,10 +1,33 @@
 # AOI 不良品追蹤系統
 
+[![CI](https://github.com/ChecheHuang/aoi-defect-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/ChecheHuang/aoi-defect-tracker/actions/workflows/ci.yml)
+
 光電產線的 AOI 機台每檢測完一批面板會吐出一份 CSV。這個系統把 CSV 匯入資料庫，讓品保人員複判機台判成 NG 的面板（真的不良，還是誤判），再算出每天、每台機台的良率，匯出 Excel 給主管。MES 或 ERP 可以透過 API 拿同一份資料。
 
-後端是 C# / ASP.NET Core，資料庫用 Oracle，前端用 Vue 3。開發時用 Claude Code 輔助，先寫規格（[docs/spec.md](docs/spec.md)）再實作。
+後端是 C# / ASP.NET Core，資料庫可用設定切換 Oracle 或 SQL Server，前端用 Vue 3，全部用 Docker 容器執行。開發時用 Claude Code 輔助，先寫規格（[docs/spec.md](docs/spec.md)）再實作。
 
 ![良率報表](docs/images/report.png)
+
+## 架構
+
+```mermaid
+flowchart LR
+    Browser --> Nginx["Nginx（Vue 靜態檔）"]
+    Nginx -- "/api" --> API["ASP.NET Core API"]
+    MES["MES / ERP"] --> API
+    API -- "Database:Provider" --> Oracle[(Oracle)]
+    API -- "Database:Provider" --> SQLServer[(SQL Server)]
+```
+
+專案分層，相依方向由外往內：
+
+| 專案 | 內容 |
+|---|---|
+| `AoiTracker.Domain` | CSV 驗證、良率計算、複判規則；純函式，不碰資料庫 |
+| `AoiTracker.Infrastructure` | EF Core 的 DbContext 與模型設定，與資料庫無關 |
+| `AoiTracker.Migrations.Oracle`／`.SqlServer` | 各 provider 自己的 migration 與套件 |
+| `AoiTracker.Api` | Controller、CSV 匯入、報表、Excel 匯出，依設定選 provider |
+| `web/` | Vue 3 前端與 Nginx 設定 |
 
 ## 功能
 
@@ -80,11 +103,21 @@ CI 會用真的 SQL Server 容器套 migration，再匯入範例 CSV 並查報�
 ```bash
 dotnet user-secrets set "ConnectionStrings:Aoi" "User Id=aoi;Password=<APP_USER_PASSWORD>;Data Source=localhost:1521/FREEPDB1" --project src/AoiTracker.Api
 dotnet tool restore
-dotnet ef database update --project src/AoiTracker.Infrastructure --startup-project src/AoiTracker.Api
+dotnet ef database update --project src/AoiTracker.Migrations.Oracle --startup-project src/AoiTracker.Api
 dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 ```
 
-測試：`dotnet test`
+測試：`dotnet test`。`AoiTracker.Api.Tests` 用 Testcontainers 啟動真的 SQL Server 容器，所以需要 Docker。
+
+## CI
+
+`.github/workflows/ci.yml` 在 push 與 PR 時執行：
+
+| Job | 做什麼 |
+|---|---|
+| `dotnet` | build、跑全部測試（含 SQL Server 整合測試） |
+| `sqlserver` | 啟動 SQL Server 服務容器，套 migration，匯入範例 CSV 並查報表 |
+| `docker-image` | 建置 API 與前端 image；push 到 main 時推到 `ghcr.io` |
 
 ## API
 
@@ -98,9 +131,10 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 | GET | `/api/reports/defects` | 缺陷分佈 |
 | GET | `/api/reports/yield.xlsx` | 匯出 Excel |
 | GET | `/api/machines` | 機台清單 |
+| GET | `/healthz/live`、`/healthz/ready` | 健康檢查（ready 會確認資料庫） |
 
 錯誤回傳 RFC 7807 Problem Details。
 
 ## 還沒做
 
-登入和權限、複判歷史、瑕疵影像。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。
+登入和權限、複判歷史、瑕疵影像、部署到雲端。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。
