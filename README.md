@@ -34,13 +34,18 @@ Oracle 有兩個地方要另外處理。`IN` 最多只能放 1000 個值，所�
 
 ## 執行
 
-需要 Docker。只跑 API 不需要另外裝 .NET SDK；前端需要 Node.js 和 pnpm。
+只需要 Docker，不用另外裝 .NET SDK 或 Node.js：
 
 ```bash
 cp .env.example .env          # 把兩個 change-me 改成自己的密碼
-docker compose up -d --build  # Oracle + API，第一次會自動建資料表
+docker compose up -d --build  # Oracle + API + 前端（Nginx），第一次會自動建資料表
+# 網頁:    http://localhost:8080
 # Swagger: http://localhost:5080/swagger
+```
 
+Nginx 提供 Vue build 的靜態檔，並把 `/api` 轉發給 API 容器。要改前端的話可以另外跑開發伺服器（需要 Node.js 和 pnpm）：
+
+```bash
 cd web && pnpm install && pnpm dev
 # http://localhost:5173
 ```

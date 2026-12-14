@@ -29,5 +29,13 @@ services:
       oracle:
         condition: service_healthy
 
+  web:
+    build:
+      context: web
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+
 volumes:
   oracle-data:
