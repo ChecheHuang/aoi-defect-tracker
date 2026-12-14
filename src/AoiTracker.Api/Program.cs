@@ -62,3 +62,6 @@ if (app.Configuration.GetValue("Database:MigrateOnStartup", defaultValue: false)
 }
 
 app.Run();
+
+// 整合測試用 WebApplicationFactory<Program> 需要看得到這個類別
+public partial class Program;

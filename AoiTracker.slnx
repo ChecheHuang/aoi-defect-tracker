@@ -7,6 +7,7 @@
     <Project Path="src/AoiTracker.Migrations.SqlServer/AoiTracker.Migrations.SqlServer.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/AoiTracker.Api.Tests/AoiTracker.Api.Tests.csproj" />
     <Project Path="tests/AoiTracker.Domain.Tests/AoiTracker.Domain.Tests.csproj" />
   </Folder>
 </Solution>
