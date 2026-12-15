@@ -1,6 +1,6 @@
-# AOI 不良品追蹤系統 — 規格 v1.0
+# AOI 不良品追蹤系統 — 規格 v1.1
 
-> 狀態：2026-12-13 審核通過，開始實作。
+> 狀態：2026-12-13 審核通過，開始實作。v1.1（2026-12-15）對齊實作：資料庫改為 Oracle／SQL Server 可切換、分層加入 Migrations 專案、CSV 時間格式改寫精確。
 > 目的：模擬光電產線的 AOI（自動光學檢測）結果管理，練習 C#／ASP.NET Core、EF Core、Oracle，並展示資料匯入、報表與系統整合。
 
 ## 1. 情境
@@ -72,7 +72,7 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 
 驗證規則（每列獨立驗證，錯的列略過、記錄原因，其餘照常匯入）：
 - `machine_code` 必須是已存在的機台
-- `inspected_at` 必須是 ISO 8601 時間
+- `inspected_at` 必須是 `yyyy-MM-ddTHH:mm:ss`（產線台灣時間，不帶時區）
 - `verdict` 只能是 `OK`／`NG`
 - `verdict=NG` 時 `defect_type` 必填且需為合法值；`OK` 時必須空白
 - 跟資料庫已存在的唯一鍵重複時略過（算「重複」而非錯誤）
@@ -104,19 +104,20 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 | 層 | 選擇 |
 |---|---|
 | 後端 | .NET 10、ASP.NET Core Web API（Controllers） |
-| ORM | EF Core＋Oracle 官方 provider（`Oracle.EntityFrameworkCore`），Code-first migration |
-| 資料庫 | Oracle Database Free（Docker：`gvenzl/oracle-free`） |
+| ORM | EF Core＋Oracle／SQL Server 官方 provider，Code-first migration |
+| 資料庫 | `Database:Provider` 切換：Oracle Database Free（`gvenzl/oracle-free`，預設）或 SQL Server 2022 |
 | Excel | ClosedXML |
 | 測試 | xUnit |
 | 前端 | Vue 3＋TypeScript＋Vite |
-| 本機環境 | Docker Compose（Oracle＋API） |
+| 本機環境 | Docker Compose（資料庫＋API＋Nginx 前端；Oracle 與 SQL Server 各一份 compose） |
 
 ### 分層（純函式與 I/O 分開）
 
 ```
 src/
   AoiTracker.Domain/        純邏輯，無 I/O：實體、列舉、CSV 列驗證、良率計算
-  AoiTracker.Infrastructure/ EF Core DbContext、migration、Oracle 設定
+  AoiTracker.Infrastructure/ EF Core DbContext 與模型設定（與資料庫無關）
+  AoiTracker.Migrations.Oracle／.SqlServer/ 各 provider 自己的 migration
   AoiTracker.Api/           Controllers、DTO、Swagger、Excel 匯出（I/O 都在這層與 Infrastructure）
 tests/
   AoiTracker.Domain.Tests/  CSV 驗證、良率計算的單元測試（不需要資料庫）
@@ -133,7 +134,7 @@ web/                        Vue 3 前端
 
 ## 8. 完成標準（MVP）
 
-1. `docker compose up` 後能起 Oracle＋API，Swagger 可用。
+1. `docker compose up` 後能起 Oracle＋API＋前端，Swagger 可用；改用 `compose.sqlserver.yaml` 則是 SQL Server。
 2. 匯入 `samples/` 的 CSV，錯誤列有正確回報。
 3. 能複判 NG 片，報表的實際良率跟著變。
 4. 匯出的 Excel 打得開、數字與 API 一致。
