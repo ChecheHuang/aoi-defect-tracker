@@ -188,11 +188,13 @@ public sealed class ApiTests(ApiFixture fixture) : IAsyncLifetime
         Assert.Equal(("Pending", "ConfirmedDefect", "qa"), Transition(history[0]));
         Assert.Equal(("ConfirmedDefect", "FalseCall", "qa2"), Transition(history[1]));
         Assert.Equal("擦拭後重看是灰塵", history[1].GetProperty("note").GetString());
+        Assert.Equal(["品管一", "品管二"], history.Select(h => h.GetProperty("reviewedByName").GetString()));
 
         var page = await ReadJson(await Client.GetAsync("/api/results?from=2026-11-04&to=2026-11-04"));
         var current = page.GetProperty("items").EnumerateArray().Single(i => i.GetProperty("id").GetInt64() == id);
         Assert.Equal("FalseCall", current.GetProperty("reviewStatus").GetString());
         Assert.Equal("qa2", current.GetProperty("reviewedBy").GetString());
+        Assert.Equal("品管二", current.GetProperty("reviewedByName").GetString());
     }
 
     [Fact]

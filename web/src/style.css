@@ -2,7 +2,7 @@
   --bg: #f5f6f8;
   --surface: #ffffff;
   --text: #1f2933;
-  --muted: #6b7785;
+  --muted: #5a6675;
   --border: #dfe3e8;
   --primary: #2563eb;
   --ok: #15803d;
@@ -32,7 +32,7 @@ body { margin: 0; }
 .topbar a.router-link-active { background: #1f2937; color: #fff; }
 
 main { max-width: 1200px; margin: 0 auto; padding: 24px; }
-h2 { margin-top: 0; }
+h2 { margin-top: 0; font-size: 24px; }
 h3 { margin: 24px 0 12px; font-size: 16px; }
 
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-top: 16px; }
@@ -60,8 +60,8 @@ th { background: #f9fafb; color: var(--muted); font-weight: 600; font-size: 12px
 .error { color: var(--ng); }
 
 .tag { padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #eef2f7; }
-.tag.ok, .tag.FalseCall { background: #dcfce7; color: var(--ok); }
-.tag.ng, .tag.ConfirmedDefect { background: #fee2e2; color: var(--ng); }
+.tag.FalseCall { background: #dcfce7; color: var(--ok); }
+.tag.ConfirmedDefect { background: #fee2e2; color: var(--ng); }
 .tag.Pending { background: #fef3c7; color: var(--warn); }
 
 .pager { display: flex; gap: 12px; align-items: center; justify-content: flex-end; margin-top: 12px; }

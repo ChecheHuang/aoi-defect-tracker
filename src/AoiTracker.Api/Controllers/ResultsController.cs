@@ -14,10 +14,11 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
     // 頁碼上限：(頁碼 - 1) × 每頁筆數 不能超過 int，否則 OFFSET 會變成負數
     private const int MaxPage = int.MaxValue / MaxPageSize;
 
+    // ReviewedBy 是帳號（不會變，用來追查）；ReviewedByName 是查詢當下的顯示名稱，帳號不在了就是 null
     public sealed record ResultDto(
         long Id, string MachineCode, string PanelSerial, DateTime InspectedAtUtc,
         AoiVerdict AoiVerdict, DefectType? DefectType, ReviewStatus ReviewStatus,
-        string? ReviewedBy, DateTime? ReviewedAtUtc, string? ReviewNote);
+        string? ReviewedBy, string? ReviewedByName, DateTime? ReviewedAtUtc, string? ReviewNote);
 
     public sealed record PagedResult<T>(IReadOnlyList<T> Items, int Total, int Page, int PageSize);
 
@@ -29,7 +30,7 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
     // SeenStatus：送出時畫面上顯示的複判狀態，跟資料庫現況不同就回 409
     public sealed record ReviewRequest(ReviewStatus Status, ReviewStatus SeenStatus, string? Note);
 
-    public sealed record ReviewEventDto(ReviewStatus FromStatus, ReviewStatus ToStatus, string ReviewedBy, DateTime ReviewedAtUtc, string? Note);
+    public sealed record ReviewEventDto(ReviewStatus FromStatus, ReviewStatus ToStatus, string ReviewedBy, string? ReviewedByName, DateTime ReviewedAtUtc, string? Note);
 
     /// <summary>查詢檢測結果。from、to 是台灣日期，含頭含尾。</summary>
     [HttpGet]
@@ -53,7 +54,9 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
             .Take(pageSize)
             .Select(r => new ResultDto(
                 r.Id, r.Machine!.Code, r.PanelSerial, r.InspectedAtUtc, r.AoiVerdict, r.DefectType,
-                r.ReviewStatus, r.ReviewedBy, r.ReviewedAtUtc, r.ReviewNote))
+                r.ReviewStatus, r.ReviewedBy,
+                db.Users.Where(u => u.Username == r.ReviewedBy).Select(u => u.DisplayName).FirstOrDefault(),
+                r.ReviewedAtUtc, r.ReviewNote))
             .ToListAsync(ct);
 
         return new PagedResult<ResultDto>(items, total, page, pageSize);
@@ -90,7 +93,10 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
             .Where(v => v.ResultId == id)
             .OrderBy(v => v.ReviewedAtUtc)
             .ThenBy(v => v.Id)
-            .Select(v => new ReviewEventDto(v.FromStatus, v.ToStatus, v.ReviewedBy, v.ReviewedAtUtc, v.Note))
+            .Select(v => new ReviewEventDto(
+                v.FromStatus, v.ToStatus, v.ReviewedBy,
+                db.Users.Where(u => u.Username == v.ReviewedBy).Select(u => u.DisplayName).FirstOrDefault(),
+                v.ReviewedAtUtc, v.Note))
             .ToListAsync(ct);
     }
 }

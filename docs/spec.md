@@ -51,7 +51,7 @@
 | AoiVerdict | enum | `OK`／`NG`（機台判定） |
 | DefectType | enum? | NG 才有：`Scratch` 刮傷、`Particle` 異物、`Mura` 色不均、`DeadPixel` 壞點、`Other` |
 | ReviewStatus | enum | `NotRequired`（OK 片）／`Pending`／`ConfirmedDefect` 真不良／`FalseCall` 誤判 |
-| ReviewedBy | string? | 複判人員 |
+| ReviewedBy | string? | 複判人員的帳號；API 另外回傳查詢當下的顯示名稱 `reviewedByName` |
 | ReviewedAt | DateTime? | 複判時間 |
 | ReviewNote | string? | 備註 |
 

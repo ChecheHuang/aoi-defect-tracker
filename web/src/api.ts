@@ -31,6 +31,7 @@ export interface InspectionResult {
   defectType: DefectType | null
   reviewStatus: ReviewStatus
   reviewedBy: string | null
+  reviewedByName: string | null
   reviewedAtUtc: string | null
   reviewNote: string | null
 }
@@ -39,6 +40,7 @@ export interface ReviewEvent {
   fromStatus: ReviewStatus
   toStatus: ReviewStatus
   reviewedBy: string
+  reviewedByName: string | null
   reviewedAtUtc: string
   note: string | null
 }

@@ -159,10 +159,10 @@ onMounted(async () => {
             <td>{{ formatTaipei(r.inspectedAtUtc) }}</td>
             <td>{{ r.machineCode }}</td>
             <td class="mono">{{ r.panelSerial }}</td>
-            <td><span class="tag" :class="r.aoiVerdict === 'Ok' ? 'ok' : 'ng'">{{ r.aoiVerdict.toUpperCase() }}</span></td>
+            <td>{{ r.aoiVerdict.toUpperCase() }}</td>
             <td>{{ r.defectType ? DEFECT_LABELS[r.defectType] : '—' }}</td>
             <td><span class="tag" :class="r.reviewStatus">{{ REVIEW_LABELS[r.reviewStatus] }}</span></td>
-            <td>{{ r.reviewedBy ?? '—' }}</td>
+            <td>{{ r.reviewedByName ?? r.reviewedBy ?? '—' }}</td>
             <td><button v-if="rowAction(r)" type="button" @click="openReview(r)">{{ rowAction(r) }}</button></td>
           </tr>
           <tr v-if="!data.items.length"><td colspan="8" class="muted">沒有符合條件的資料</td></tr>
@@ -187,7 +187,7 @@ onMounted(async () => {
           <tbody>
             <tr v-for="h in history" :key="h.reviewedAtUtc + h.toStatus">
               <td>{{ formatTaipei(h.reviewedAtUtc) }}</td>
-              <td>{{ h.reviewedBy }}</td>
+              <td>{{ h.reviewedByName ?? h.reviewedBy }}</td>
               <td>{{ REVIEW_LABELS[h.fromStatus] }} → {{ REVIEW_LABELS[h.toStatus] }}</td>
               <td>{{ h.note ?? '—' }}</td>
             </tr>
