@@ -57,7 +57,8 @@ public static class InspectionCsv
         if (cells.Length != Header.Length)
             return (null, Fail($"欄位數應為 {Header.Length}，實際為 {cells.Length}"));
 
-        var (machineCode, panelSerial, inspectedAt, verdictText, defectText) = (cells[0], cells[1], cells[2], cells[3], cells[4]);
+        // 序號一律轉大寫：SQL Server 預設不分大小寫、Oracle 分，不統一的話同一份檔案在兩邊的去重結果會不同
+        var (machineCode, panelSerial, inspectedAt, verdictText, defectText) = (cells[0], cells[1].ToUpperInvariant(), cells[2], cells[3], cells[4]);
 
         if (!knownMachineCodes.Contains(machineCode))
             return (null, Fail($"未知的機台代碼：{machineCode}"));
@@ -65,6 +66,8 @@ public static class InspectionCsv
             return (null, Fail($"面板序號必填且不超過 {MaxPanelSerialLength} 字"));
         if (!DateTime.TryParseExact(inspectedAt, "yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
             return (null, Fail($"檢測時間格式錯誤（需為 yyyy-MM-ddTHH:mm:ss）：{inspectedAt}"));
+        if (!TaiwanTime.IsReasonable(DateOnly.FromDateTime(local)))
+            return (null, Fail($"檢測時間不合理（需介於 {TaiwanTime.MinDate:yyyy-MM-dd} 與 {TaiwanTime.MaxDate:yyyy-MM-dd} 之間）：{inspectedAt}"));
 
         var verdict = verdictText.ToUpperInvariant() switch
         {

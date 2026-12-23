@@ -18,15 +18,23 @@ const byMachine = ref<YieldSummary[]>([])
 const defects = ref<DefectCount[]>([])
 const error = ref('')
 
+// 只採用最後一次送出的查詢結果（先送的可能比較晚回來）
+let latestQuery = 0
+
 async function load() {
+  if (!range.from || !range.to) return
+  const ticket = ++latestQuery
   error.value = ''
   try {
-    ;[byDay.value, byMachine.value, defects.value] = await Promise.all([
+    const loaded = await Promise.all([
       getYield({ ...range, groupBy: 'Day' }),
       getYield({ ...range, groupBy: 'Machine' }),
       getDefects(range),
     ])
+    if (ticket === latestQuery) [byDay.value, byMachine.value, defects.value] = loaded
   } catch (e) {
+    if (ticket !== latestQuery) return
+    ;[byDay.value, byMachine.value, defects.value] = [[], [], []]
     error.value = e instanceof ApiError ? e.message : '載入失敗'
   }
 }

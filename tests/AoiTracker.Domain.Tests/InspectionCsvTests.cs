@@ -44,6 +44,27 @@ public class InspectionCsvTests
         Assert.Contains("AOI-99", outcome.Errors[0].Reason);
     }
 
+    [Theory]
+    [InlineData("0001-01-01T00:00:00")]
+    [InlineData("1999-12-31T23:59:59")]
+    [InlineData("9999-12-31T23:59:59")]
+    public void 不合理的檢測時間只算那一列錯_其他列照常匯入(string inspectedAt)
+    {
+        // 0001-01-01 是很多程式的日期預設值，機台軟體出錯時真的會輸出它
+        var outcome = Parse($"AOI-01,P001,{inspectedAt},OK,", "AOI-01,P002,2026-12-13T08:15:02,OK,");
+
+        Assert.Equal(2, Assert.Single(outcome.Errors).LineNumber);
+        Assert.Equal("P002", Assert.Single(outcome.Rows).PanelSerial);
+    }
+
+    [Fact]
+    public void 面板序號一律轉成大寫()
+    {
+        var outcome = Parse("AOI-01,p001,2026-12-13T08:15:02,OK,");
+
+        Assert.Equal("P001", Assert.Single(outcome.Rows).PanelSerial);
+    }
+
     [Fact]
     public void 缺少或錯誤的標題列整份拒絕()
     {

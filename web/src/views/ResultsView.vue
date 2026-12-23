@@ -46,10 +46,16 @@ const rowAction = (row: InspectionResult): string | null => {
 
 const totalPages = computed(() => (data.value ? Math.max(1, Math.ceil(data.value.total / PAGE_SIZE)) : 1))
 
+// 快速切換篩選時，先送出的查詢可能比較晚回來；只採用最後一次送出的結果，畫面才不會跟篩選條件對不上
+let latestQuery = 0
+
 async function load() {
+  // 日期欄位被清空時不查
+  if (!filters.from || !filters.to) return
+  const ticket = ++latestQuery
   error.value = ''
   try {
-    data.value = await queryResults({
+    const result = await queryResults({
       from: filters.from,
       to: filters.to,
       machine: filters.machine || undefined,
@@ -59,7 +65,11 @@ async function load() {
       page: page.value,
       pageSize: PAGE_SIZE,
     })
+    if (ticket === latestQuery) data.value = result
   } catch (e) {
+    if (ticket !== latestQuery) return
+    // 查詢失敗就清掉舊資料，不要讓舊數字配上新的篩選條件
+    data.value = null
     error.value = e instanceof ApiError ? e.message : '查詢失敗'
   }
 }

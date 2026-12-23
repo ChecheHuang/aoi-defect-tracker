@@ -83,6 +83,67 @@ public sealed class ApiTests(ApiFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task 同一片面板序號大小寫不同_視為重複()
+    {
+        // SQL Server 預設不分大小寫、Oracle 分；不先統一的話，前者會撞唯一索引、後者會存成兩筆
+        await Client.PostAsync("/api/batches", CsvForm("a.csv", Csv("2026-11-12", "AOI-01,P-CASE-1,{d}T10:00:00,OK,")));
+
+        var second = await Client.PostAsync("/api/batches", CsvForm("b.csv", Csv("2026-11-12", "AOI-01,p-case-1,{d}T10:00:00,OK,")));
+
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        Assert.Equal(1, (await ReadJson(second)).GetProperty("duplicates").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("/api/results?to=2026-11-01")]
+    [InlineData("/api/results?from=2026-11-01")]
+    [InlineData("/api/results?from=2026-11-01&to=9999-12-31")]
+    [InlineData("/api/results?from=2026-11-02&to=2026-11-01")]
+    [InlineData("/api/reports/yield?to=2026-11-01")]
+    [InlineData("/api/reports/defects?from=2026-11-01&to=9999-12-31")]
+    [InlineData("/api/reports/yield.xlsx?to=2026-11-01")]
+    public async Task 日期缺漏或超出範圍_回400(string path)
+    {
+        var response = await Client.GetAsync(path);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task 頁碼大到會溢位_回空的一頁而不是500()
+    {
+        var response = await Client.GetAsync("/api/results?from=2026-11-01&to=2026-11-01&page=2147483647&pageSize=200");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(0, (await ReadJson(response)).GetProperty("items").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task 檔案超過大小上限_回400並說明上限()
+    {
+        var tooBig = Header + new string('x', 5 * 1024 * 1024);
+
+        var response = await Client.PostAsync("/api/batches", CsvForm("big.csv", tooBig));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("5 MB", (await ReadJson(response)).GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task 良率依日分組_台灣凌晨的資料算在當天而不是前一天()
+    {
+        // 台灣 11/13 00:30 = UTC 11/12 16:30。兩種資料庫把「加 8 小時再取日期」翻成不同的 SQL，所以要實際查
+        var csv = Csv("2026-11-13", "AOI-02,P-DAY-1,{d}T00:30:00,OK,", "AOI-02,P-DAY-2,{d}T23:30:00,NG,Mura");
+        await Client.PostAsync("/api/batches", CsvForm("d.csv", csv));
+
+        var rows = await ReadJson(await Client.GetAsync("/api/reports/yield?from=2026-11-12&to=2026-11-14&groupBy=Day&machine=AOI-02"));
+
+        var day = Assert.Single(rows.EnumerateArray());
+        Assert.Equal("2026-11-13", day.GetProperty("group").GetString());
+        Assert.Equal(2, day.GetProperty("total").GetInt32());
+    }
+
+    [Fact]
     public async Task 錯誤列略過並回報_其餘照常匯入()
     {
         var csv = Csv("2026-11-03",

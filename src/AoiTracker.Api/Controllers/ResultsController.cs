@@ -11,6 +11,8 @@ namespace AoiTracker.Api.Controllers;
 public class ResultsController(AoiDbContext db, TimeProvider clock) : ControllerBase
 {
     private const int MaxPageSize = 200;
+    // 頁碼上限：(頁碼 - 1) × 每頁筆數 不能超過 int，否則 OFFSET 會變成負數
+    private const int MaxPage = int.MaxValue / MaxPageSize;
 
     public sealed record ResultDto(
         long Id, string MachineCode, string PanelSerial, DateTime InspectedAtUtc,
@@ -34,7 +36,7 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
     public async Task<PagedResult<ResultDto>> Query([FromQuery] ResultQuery q, CancellationToken ct)
     {
         var (start, end) = TaiwanTime.RangeUtc(from: q.From, to: q.To);
-        var page = Math.Max(1, q.Page);
+        var page = Math.Clamp(q.Page, 1, MaxPage);
         var pageSize = Math.Clamp(q.PageSize, 1, MaxPageSize);
 
         var query = db.Results.Where(r => r.InspectedAtUtc >= start && r.InspectedAtUtc < end);

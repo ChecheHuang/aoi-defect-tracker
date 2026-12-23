@@ -23,8 +23,13 @@ public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
             .ToList();
 
         var existingKeys = await ExistingKeysAsync(rows: uniqueInFile, machineIds: machineIds, ct: ct);
+        // 依唯一鍵排序後再寫入：兩份內容重疊、但列順序不同的檔案同時匯入時，
+        // 大家用同樣的順序去搶同一批鍵，才不會互相等對方手上的鎖而死結
         var newRows = uniqueInFile
             .Where(r => !existingKeys.Contains((machineIds[r.MachineCode], r.PanelSerial, r.InspectedAtUtc)))
+            .OrderBy(r => r.PanelSerial, StringComparer.Ordinal)
+            .ThenBy(r => r.InspectedAtUtc)
+            .ThenBy(r => machineIds[r.MachineCode])
             .ToList();
 
         var batch = new InspectionBatch
@@ -48,7 +53,8 @@ public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
         {
             // 「先查有沒有、再寫入」之間沒有鎖，兩份內容重疊的檔案同時匯入時，後寫的那份會被唯一索引擋下。
             // 各家資料庫的錯誤碼不同，所以不看錯誤碼，改成回頭再查一次：真的已經有人寫入才算衝突
-            await tx.RollbackAsync(ct);
+            // 請求被取消時也要把交易收乾淨，所以回滾不跟著取消
+            await tx.RollbackAsync(CancellationToken.None);
             db.ChangeTracker.Clear();
             var takenMeanwhile = await ExistingKeysAsync(rows: newRows, machineIds: machineIds, ct: ct);
             if (!newRows.Any(r => takenMeanwhile.Contains((machineIds[r.MachineCode], r.PanelSerial, r.InspectedAtUtc)))) throw;
