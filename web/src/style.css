@@ -88,3 +88,10 @@ th { background: #f9fafb; color: var(--muted); font-weight: 600; font-size: 12px
 .actions { display: flex; gap: 8px; justify-content: flex-end; }
 
 .dialog::backdrop { background: rgb(15 23 42 / 0.45); }
+
+.topbar .who { margin-left: auto; display: flex; gap: 12px; align-items: center; color: #cbd5e1; font-size: 14px; }
+.login { display: flex; justify-content: center; padding-top: 48px; }
+.login form { display: flex; flex-direction: column; gap: 12px; width: 320px; }
+.login h2 { margin: 0; }
+.history { font-size: 13px; }
+.history caption { text-align: left; color: var(--muted); padding-bottom: 4px; }

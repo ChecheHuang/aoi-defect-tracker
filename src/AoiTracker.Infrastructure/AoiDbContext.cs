@@ -9,6 +9,8 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
     public DbSet<Machine> Machines => Set<Machine>();
     public DbSet<InspectionBatch> Batches => Set<InspectionBatch>();
     public DbSet<InspectionResult> Results => Set<InspectionResult>();
+    public DbSet<ReviewEvent> ReviewEvents => Set<ReviewEvent>();
+    public DbSet<AppUser> Users => Set<AppUser>();
 
     // Oracle TIMESTAMP、SQL Server datetime2 讀回來 Kind 是 Unspecified，JSON 會少掉結尾的 Z
     private static readonly ValueConverter<DateTime, DateTime> UtcConverter =
@@ -51,7 +53,7 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             // 兩個人同時複判同一片時，後送出的那位更新不到任何列，EF 會丟 DbUpdateConcurrencyException
             e.Property(r => r.ReviewStatus).HasConversion<string>().HasMaxLength(20).IsConcurrencyToken();
             e.Property(r => r.ReviewedBy).HasMaxLength(50);
-            e.Property(r => r.ReviewNote).HasMaxLength(500);
+            e.Property(r => r.ReviewNote).HasMaxLength(ReviewDecision.MaxNoteLength);
 
             e.HasOne(r => r.Machine).WithMany().HasForeignKey(r => r.MachineId);
             e.HasOne<InspectionBatch>().WithMany().HasForeignKey(r => r.BatchId);
@@ -60,6 +62,33 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             e.HasIndex(r => new { r.PanelSerial, r.InspectedAtUtc, r.MachineId }).IsUnique();
             e.HasIndex(r => r.InspectedAtUtc);
             e.HasIndex(r => r.ReviewStatus);
+        });
+
+        modelBuilder.Entity<ReviewEvent>(e =>
+        {
+            e.ToTable("REVIEW_EVENTS");
+            e.Property(v => v.FromStatus).HasConversion<string>().HasMaxLength(20);
+            e.Property(v => v.ToStatus).HasConversion<string>().HasMaxLength(20);
+            e.Property(v => v.ReviewedBy).HasMaxLength(50);
+            e.Property(v => v.ReviewedAtUtc).HasConversion(UtcConverter);
+            e.Property(v => v.Note).HasMaxLength(ReviewDecision.MaxNoteLength);
+            e.HasOne<InspectionResult>().WithMany().HasForeignKey(v => v.ResultId);
+        });
+
+        modelBuilder.Entity<AppUser>(e =>
+        {
+            e.ToTable("APP_USERS");
+            e.Property(u => u.Username).HasMaxLength(50);
+            e.Property(u => u.DisplayName).HasMaxLength(50);
+            e.Property(u => u.PasswordHash).HasMaxLength(200);
+            e.Property(u => u.Role).HasConversion<string>().HasMaxLength(20);
+            e.HasIndex(u => u.Username).IsUnique();
+            // 示範帳號，密碼是 demo-帳號（README 有寫）。雜湊是 ASP.NET Core Identity 的 PasswordHasher 產生的，
+            // 寫死在這裡是因為 HasData 的內容必須每次都相同，不然每次都會產生新的 migration
+            e.HasData(
+                new AppUser { Id = 1, Username = "viewer", DisplayName = "檢視者", Role = UserRole.Viewer, PasswordHash = "AQAAAAIAAYagAAAAEP5en8ar8ATz/3cOeBNpu3UUYIfskxYfXYWnbjTcbJY890z69dL5iQqVes+gJDcCyw==" },
+                new AppUser { Id = 2, Username = "qa", DisplayName = "品管一", Role = UserRole.Qa, PasswordHash = "AQAAAAIAAYagAAAAECU7UrdkuzwMeiCP2iBRX4AG1wLLyN5VDDHF9gfG+xbopKetaXuS9+QH0ZmxpNCJKA==" },
+                new AppUser { Id = 3, Username = "qa2", DisplayName = "品管二", Role = UserRole.Qa, PasswordHash = "AQAAAAIAAYagAAAAEBvnKJct4JrjgoUDyphftpd2AftnUf3p9HJTS8daGqH3OGHASWZT7NgNs59VksOoog==" });
         });
     }
 }

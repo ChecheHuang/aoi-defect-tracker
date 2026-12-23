@@ -16,6 +16,13 @@ public enum DefectType
     Other,
 }
 
+// 檢視者只能查詢與看報表；品管人員另外可以匯入與複判
+public enum UserRole
+{
+    Viewer,
+    Qa,
+}
+
 public enum ReviewStatus
 {
     NotRequired,

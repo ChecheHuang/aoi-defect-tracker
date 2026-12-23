@@ -1,3 +1,6 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
 using DotNet.Testcontainers.Containers;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Testcontainers.MsSql;
@@ -34,8 +37,20 @@ public sealed class ApiFixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("Database__Provider", Provider);
         Environment.SetEnvironmentVariable("Database__MigrateOnStartup", "true");
         Environment.SetEnvironmentVariable("ConnectionStrings__Aoi", ((IDatabaseContainer)_database).GetConnectionString());
+        Environment.SetEnvironmentVariable("Auth__SigningKey", "只給測試用的簽章金鑰-0123456789-abcdefghijklmnop");
         _factory = new WebApplicationFactory<Program>();
         _ = _factory.Server; // 觸發啟動與 migration
+    }
+
+    /// <summary>用示範帳號登入，回傳帶著 token 的 client。示範帳號的密碼是 demo-帳號。</summary>
+    public async Task<HttpClient> ClientAsAsync(string username)
+    {
+        var client = Factory.CreateClient();
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { username, password = $"demo-{username}" });
+        login.EnsureSuccessStatusCode();
+        var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
     }
 
     public async Task DisposeAsync()

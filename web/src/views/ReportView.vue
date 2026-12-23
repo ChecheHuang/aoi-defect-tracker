@@ -5,7 +5,7 @@ import { use } from 'echarts/core'
 import { BarChart, LineChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { ApiError, excelUrl, getDefects, getYield, type DefectCount, type YieldSummary } from '../api'
+import { ApiError, downloadExcel, getDefects, getYield, type DefectCount, type YieldSummary } from '../api'
 import DateRange from '../components/DateRange.vue'
 import { addDays, DEFECT_LABELS, formatPercent, taipeiToday } from '../format'
 
@@ -54,6 +54,15 @@ const defectChart = computed(() => ({
   series: [{ type: 'bar', data: defects.value.map((d) => d.count) }],
 }))
 
+async function exportExcel() {
+  error.value = ''
+  try {
+    await downloadExcel(range)
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : '匯出失敗'
+  }
+}
+
 watch(range, load)
 onMounted(load)
 </script>
@@ -63,7 +72,7 @@ onMounted(load)
     <h2>良率報表</h2>
     <form class="filters" @submit.prevent>
       <DateRange v-model:from="range.from" v-model:to="range.to" />
-      <a class="button primary" :href="excelUrl(range)" download>匯出 Excel</a>
+      <button type="button" class="primary" @click="exportExcel">匯出 Excel</button>
     </form>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>

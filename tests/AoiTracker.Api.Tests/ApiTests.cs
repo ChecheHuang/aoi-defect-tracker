@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore;
 namespace AoiTracker.Api.Tests;
 
 [Collection(ApiCollection.Name)]
-public sealed class ApiTests(ApiFixture fixture)
+public sealed class ApiTests(ApiFixture fixture) : IAsyncLifetime
 {
     private const string Header = "machine_code,panel_serial,inspected_at,verdict,defect_type\n";
 
@@ -19,7 +19,12 @@ public sealed class ApiTests(ApiFixture fixture)
     private static string Csv(string date, params string[] rows) =>
         Header + string.Join("\n", rows.Select(r => r.Replace("{d}", date))) + "\n";
 
-    private HttpClient Client => fixture.Factory.CreateClient();
+    // 大部分測試需要匯入與複判，預設用品管人員登入
+    private HttpClient Client { get; set; } = null!;
+
+    public async Task InitializeAsync() => Client = await fixture.ClientAsAsync("qa");
+
+    public Task DisposeAsync() => Task.CompletedTask;
 
     private static MultipartFormDataContent CsvForm(string fileName, string content) =>
         new() { { new ByteArrayContent(Encoding.UTF8.GetBytes(content)), "file", fileName } };
@@ -102,15 +107,144 @@ public sealed class ApiTests(ApiFixture fixture)
     }
 
     [Fact]
-    public async Task 複判待複判的NG片成功_再複判一次回400()
+    public async Task 改判要填理由_每次複判都留下一筆歷史_複判人員取自登入身分()
     {
         var id = await ImportOnePendingNg(date: "2026-11-04", serial: "P-REV-1");
+        var otherQa = await fixture.ClientAsAsync("qa2");
 
         var first = await Review(id, status: "ConfirmedDefect");
-        var second = await Review(id, status: "FalseCall");
+        var withoutReason = await Review(id, status: "FalseCall", seen: "ConfirmedDefect", client: otherQa);
+        var sameAsCurrent = await Review(id, status: "ConfirmedDefect", seen: "ConfirmedDefect", note: "再確認一次", client: otherQa);
+        var withReason = await Review(id, status: "FalseCall", seen: "ConfirmedDefect", note: "擦拭後重看是灰塵", client: otherQa);
 
         Assert.Equal(HttpStatusCode.NoContent, first.StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, second.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, withoutReason.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, sameAsCurrent.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, withReason.StatusCode);
+
+        var history = (await ReadJson(await Client.GetAsync($"/api/results/{id}/reviews"))).EnumerateArray().ToList();
+        Assert.Equal(2, history.Count);
+        Assert.Equal(("Pending", "ConfirmedDefect", "qa"), Transition(history[0]));
+        Assert.Equal(("ConfirmedDefect", "FalseCall", "qa2"), Transition(history[1]));
+        Assert.Equal("擦拭後重看是灰塵", history[1].GetProperty("note").GetString());
+
+        var page = await ReadJson(await Client.GetAsync("/api/results?from=2026-11-04&to=2026-11-04"));
+        var current = page.GetProperty("items").EnumerateArray().Single(i => i.GetProperty("id").GetInt64() == id);
+        Assert.Equal("FalseCall", current.GetProperty("reviewStatus").GetString());
+        Assert.Equal("qa2", current.GetProperty("reviewedBy").GetString());
+    }
+
+    [Fact]
+    public async Task 複判人員不能由請求內容指定()
+    {
+        var id = await ImportOnePendingNg(date: "2026-11-08", serial: "P-SPOOF-1");
+
+        await Client.PatchAsJsonAsync($"/api/results/{id}/review", new { status = "FalseCall", seenStatus = "Pending", reviewedBy = "老闆" });
+
+        var history = await ReadJson(await Client.GetAsync($"/api/results/{id}/reviews"));
+        Assert.Equal("qa", history.EnumerateArray().Single().GetProperty("reviewedBy").GetString());
+    }
+
+    [Fact]
+    public async Task 畫面上還是待複判_但已被別人判過_回409且不會蓋掉對方的判斷()
+    {
+        var id = await ImportOnePendingNg(date: "2026-11-10", serial: "P-STALE-1");
+        var otherQa = await fixture.ClientAsAsync("qa2");
+        await Review(id, status: "ConfirmedDefect");
+
+        // qa2 的畫面沒有重新整理，還以為是待複判；就算填了理由也不能當成改判
+        var stale = await Review(id, status: "FalseCall", seen: "Pending", note: "我覺得是灰塵", client: otherQa);
+
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var history = await ReadJson(await Client.GetAsync($"/api/results/{id}/reviews"));
+        Assert.Equal("qa", history.EnumerateArray().Single().GetProperty("reviewedBy").GetString());
+    }
+
+    [Fact]
+    public async Task 備註超過長度上限_回400()
+    {
+        var id = await ImportOnePendingNg(date: "2026-11-11", serial: "P-LONG-1");
+
+        var response = await Review(id, status: "FalseCall", note: new string('字', 501));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task 查不存在的面板的複判歷史_回404()
+    {
+        var response = await Client.GetAsync("/api/results/999999999/reviews");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/api/results?from=2026-11-01&to=2026-11-01")]
+    [InlineData("/api/reports/yield?from=2026-11-01&to=2026-11-01")]
+    [InlineData("/api/reports/yield.xlsx?from=2026-11-01&to=2026-11-01")]
+    [InlineData("/api/batches")]
+    [InlineData("/api/machines")]
+    [InlineData("/api/auth/me")]
+    public async Task 沒登入_回401(string path)
+    {
+        var response = await fixture.Factory.CreateClient().GetAsync(path);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task 檢視者可以查詢與看報表_不能匯入也不能複判()
+    {
+        var id = await ImportOnePendingNg(date: "2026-11-09", serial: "P-VIEW-1");
+        var viewer = await fixture.ClientAsAsync("viewer");
+
+        var query = await viewer.GetAsync("/api/results?from=2026-11-09&to=2026-11-09");
+        var report = await viewer.GetAsync("/api/reports/yield?from=2026-11-09&to=2026-11-09");
+        var history = await viewer.GetAsync($"/api/results/{id}/reviews");
+        var import = await viewer.PostAsync("/api/batches", CsvForm("v.csv", Csv("2026-11-09", "AOI-01,P-VIEW-2,{d}T10:00:00,OK,")));
+        var review = await Review(id, status: "FalseCall", client: viewer);
+
+        Assert.Equal(HttpStatusCode.OK, query.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, report.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, history.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, import.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, review.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("qa", "wrong-password")]
+    [InlineData("nobody", "demo-nobody")]
+    public async Task 帳號或密碼錯誤_回401且訊息相同(string username, string password)
+    {
+        var response = await fixture.Factory.CreateClient().PostAsJsonAsync("/api/auth/login", new { username, password });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("帳號或密碼不正確", (await ReadJson(response)).GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task 登入後可以取得自己的身分與角色_帳號不分大小寫()
+    {
+        var login = await fixture.Factory.CreateClient().PostAsJsonAsync("/api/auth/login", new { username = " QA ", password = "demo-qa" });
+        var me = await ReadJson(await Client.GetAsync("/api/auth/me"));
+
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        Assert.Equal("qa", me.GetProperty("username").GetString());
+        Assert.Equal("Qa", me.GetProperty("role").GetString());
+    }
+
+    [Fact]
+    public async Task 竄改過的token_回401()
+    {
+        var client = fixture.Factory.CreateClient();
+        var token = Client.DefaultRequestHeaders.Authorization!.Parameter!;
+        // 改掉簽章的最後一個字元
+        var tampered = token[..^1] + (token[^1] == 'A' ? 'B' : 'A');
+        client.DefaultRequestHeaders.Authorization = new("Bearer", tampered);
+
+        var response = await client.GetAsync("/api/machines");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     [Fact]
@@ -133,8 +267,8 @@ public sealed class ApiTests(ApiFixture fixture)
         var seenByB = await dbB.Results.SingleAsync(r => r.Id == id);
         var now = DateTime.UtcNow;
 
-        seenByA.ApplyReview(ReviewDecision.Create(ReviewStatus.ConfirmedDefect, "qa1", now, null));
-        seenByB.ApplyReview(ReviewDecision.Create(ReviewStatus.FalseCall, "qa2", now, null));
+        seenByA.ApplyReview(ReviewDecision.Create(ReviewStatus.ConfirmedDefect, ReviewStatus.Pending, "qa1", now, null));
+        seenByB.ApplyReview(ReviewDecision.Create(ReviewStatus.FalseCall, ReviewStatus.Pending, "qa2", now, null));
         await dbA.SaveChangesAsync();
 
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => dbB.SaveChangesAsync());
@@ -187,9 +321,9 @@ public sealed class ApiTests(ApiFixture fixture)
     [Theory]
     [InlineData("/healthz/live")]
     [InlineData("/healthz/ready")]
-    public async Task 健康檢查端點回200(string path)
+    public async Task 健康檢查端點不用登入_回200(string path)
     {
-        var response = await Client.GetAsync(path);
+        var response = await fixture.Factory.CreateClient().GetAsync(path);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
@@ -204,6 +338,11 @@ public sealed class ApiTests(ApiFixture fixture)
             .GetProperty("id").GetInt64();
     }
 
-    private Task<HttpResponseMessage> Review(long id, string status) =>
-        Client.PatchAsJsonAsync($"/api/results/{id}/review", new { status, reviewedBy = "qa" });
+    private Task<HttpResponseMessage> Review(long id, string status, string seen = "Pending", string? note = null, HttpClient? client = null) =>
+        (client ?? Client).PatchAsJsonAsync($"/api/results/{id}/review", new { status, seenStatus = seen, note });
+
+    private static (string? From, string? To, string? By) Transition(JsonElement reviewEvent) => (
+        reviewEvent.GetProperty("fromStatus").GetString(),
+        reviewEvent.GetProperty("toStatus").GetString(),
+        reviewEvent.GetProperty("reviewedBy").GetString());
 }

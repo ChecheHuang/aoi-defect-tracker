@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/ChecheHuang/aoi-defect-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/ChecheHuang/aoi-defect-tracker/actions/workflows/ci.yml)
 
-光電產線的 AOI 機台每檢測完一批面板會吐出一份 CSV。這個系統把 CSV 匯入資料庫，讓品保人員複判機台判成 NG 的面板（真的不良，還是誤判），再算出每天、每台機台的良率，匯出 Excel 給主管。MES 或 ERP 可以透過 API 拿同一份資料。
+光電產線的 AOI 機台每檢測完一批面板會吐出一份 CSV。這個系統把 CSV 匯入資料庫，讓品保人員複判機台判成 NG 的面板（真的不良，還是誤判），再算出每天、每台機台的良率，匯出 Excel 給主管。誰在什麼時候把哪一片判成什麼，每一次都留紀錄。MES 或 ERP 可以透過 API 拿同一份資料。
 
 後端是 C# / ASP.NET Core，資料庫可用設定切換 Oracle 或 SQL Server，前端用 Vue 3，全部用 Docker 容器執行。開發時用 Claude Code 輔助，先寫規格（[docs/spec.md](docs/spec.md)）再實作；設計決定、取捨與已知限制見 [docs/design.md](docs/design.md)。
 
@@ -33,7 +33,16 @@ flowchart LR
 
 匯入 CSV 時每一列分開驗證，有問題的列會跳過並回報第幾行、哪裡錯，其他列照常寫入。同一片面板重複匯入會自動略過。
 
-複判只能對還沒複判過的 NG 片做。複判成誤判的面板會被算回良品，所以報表裡有兩種良率：機台判定的 AOI 良率，以及扣掉誤判後的實際良率。
+複判成誤判的面板會被算回良品，所以報表裡有兩種良率：機台判定的 AOI 良率，以及扣掉誤判後的實際良率。判錯了可以改判，但要填理由；每一次複判與改判（誰、何時、從什麼改成什麼、備註）都新增一筆歷史，只增不改。
+
+要登入才能用，角色有兩種：
+
+| 角色 | 查詢、報表、匯出、看複判歷史 | 匯入 CSV、複判與改判 |
+|---|:---:|:---:|
+| 檢視者（示範帳號 `viewer`） | ✓ | |
+| 品管人員（示範帳號 `qa`、`qa2`） | ✓ | ✓ |
+
+示範帳號的密碼是 `demo-帳號`（例如 `demo-qa`），寫在 migration 的種子資料裡，是公開的；真的要用之前要換掉。複判人員一律取登入身分，不能自己填名字。
 
 | 匯入 | 複判 |
 |---|---|
@@ -49,7 +58,11 @@ CSV 驗證、良率計算和複判規則放在 `AoiTracker.Domain`，這一層�
 
 Oracle 有兩個地方要另外處理。`IN` 最多只能放 1000 個值，所以查重複資料時要分批；`TIMESTAMP` 讀回來不帶時區，要用 EF Core 的 ValueConverter 補上 UTC，不然 API 回傳的時間會少掉結尾的 `Z`。
 
-兩個品保人員可能同時打開同一片 NG 複判。`ReviewStatus` 設成 EF Core 的併發權杖，UPDATE 會多帶 `WHERE "ReviewStatus" = 'Pending'`，後送出的那位更新不到任何列，API 回 409，請他重新查詢，不會默默蓋掉前一個人的判定。用樂觀鎖而不是 `SELECT ... FOR UPDATE`，是因為同一片被兩人搶的機率低，不值得每次複判都鎖列。
+兩個品保人員可能同時打開同一片 NG 複判，這裡有兩道檢查。第一道：前端送出時帶上「我畫面上看到的狀態」（`seenStatus`），後端發現跟資料庫現況不同就回 409。這是開放改判之後才需要的——以前「只有待複判才能判」會順便擋掉後送出的人，現在不擋的話，他只要填了理由，就會在不知情的情況下把前一個人的判斷改掉。第二道：`ReviewStatus` 設成 EF Core 的併發權杖，UPDATE 會多帶 `WHERE "ReviewStatus" = 讀出來時的值`，擋的是「讀出來檢查完、還沒寫回去」那一小段時間。兩種情況都回 409 請他重新查詢。用樂觀鎖而不是 `SELECT ... FOR UPDATE`，是因為同一片被兩個人同時複判的機率很低，不值得每次都鎖列。
+
+複判歷史另外存一張只增不改的表，結果那一列仍然只留「目前」的狀態：查詢與報表不必每次去算歷史，歷史表只在追查時讀。狀態更新與歷史新增在同一次 `SaveChanges`，也就是同一個交易，不會只成功一半。
+
+授權預設全部要登入（fallback policy），要公開的端點才個別標記；新增端點時忘了標，結果是「要登入」而不是「變成公開」。
 
 ## 技術
 
@@ -60,9 +73,9 @@ Oracle 有兩個地方要另外處理。`IN` 最多只能放 1000 個值，所�
 只需要 Docker，不用另外裝 .NET SDK 或 Node.js：
 
 ```bash
-cp .env.example .env          # 把兩個 change-me 改成自己的密碼
+cp .env.example .env          # 把 change-me 都改掉：資料庫密碼，以及簽登入 token 用的 AUTH_SIGNING_KEY（至少 32 個字元）
 docker compose up -d --build  # Oracle + API + 前端（Nginx），第一次會自動建資料表
-# 網頁:    http://localhost:8080
+# 網頁:    http://localhost:8080（示範帳號 qa／demo-qa）
 # Swagger: http://localhost:5080/swagger
 # 健康檢查: /healthz/live（程序活著）、/healthz/ready（連得上資料庫）
 ```
@@ -102,6 +115,7 @@ CI 會用真的 SQL Server 容器套 migration，再匯入範例 CSV 並查報�
 
 ```bash
 dotnet user-secrets set "ConnectionStrings:Aoi" "User Id=aoi;Password=<APP_USER_PASSWORD>;Data Source=localhost:1521/FREEPDB1" --project src/AoiTracker.Api
+dotnet user-secrets set "Auth:SigningKey" "<至少 32 個字元的隨機字串>" --project src/AoiTracker.Api
 dotnet tool restore
 dotnet ef database update --project src/AoiTracker.Migrations.Oracle --startup-project src/AoiTracker.Api
 dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
@@ -116,25 +130,30 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 | Job | 做什麼 |
 |---|---|
 | `dotnet` | build、跑全部測試；整合測試在 SQL Server 與 Oracle 各跑一次 |
-| `sqlserver` | 啟動 SQL Server 服務容器，套 migration，匯入範例 CSV 並查報表 |
-| `docker-image` | 建置 API 與前端 image；push 到 main 時推到 `ghcr.io` |
+| `sqlserver` | 啟動 SQL Server 服務容器，套 migration，登入後匯入範例 CSV 並檢查報表內容；沒帶 token 要回 401 |
+| `docker-image` | 前兩個 job 都過才建置 API 與前端 image；push 到 main 時推到 `ghcr.io` |
 
 ## API
 
+除了登入與健康檢查，其他端點都要帶 `Authorization: Bearer <token>`。
+
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| POST | `/api/batches` | 上傳 CSV（上限 5 MB） |
+| POST | `/api/auth/login` | 帳號密碼換 token（8 小時有效） |
+| GET | `/api/auth/me` | 目前登入的人與角色 |
+| POST | `/api/batches` | 上傳 CSV（上限 5 MB）；限品管人員；與別人同時匯入重疊的資料回 409 |
 | GET | `/api/batches` | 匯入紀錄 |
 | GET | `/api/results` | 查詢檢測結果，`from`、`to` 是台灣日期 |
-| PATCH | `/api/results/{id}/review` | 複判 |
+| PATCH | `/api/results/{id}/review` | 複判或改判（body：`status`、`seenStatus`、`note`）；限品管人員；`seenStatus` 與現況不符回 409 |
+| GET | `/api/results/{id}/reviews` | 這一片的複判歷史，由舊到新 |
 | GET | `/api/reports/yield` | 良率，`groupBy=Day` 或 `Machine` |
 | GET | `/api/reports/defects` | 缺陷分佈 |
 | GET | `/api/reports/yield.xlsx` | 匯出 Excel |
 | GET | `/api/machines` | 機台清單 |
-| GET | `/healthz/live`、`/healthz/ready` | 健康檢查（ready 會確認資料庫） |
+| GET | `/healthz/live`、`/healthz/ready` | 健康檢查（ready 會確認資料庫），不用登入 |
 
 錯誤回傳 RFC 7807 Problem Details。
 
 ## 還沒做
 
-登入和權限、複判歷史、瑕疵影像、部署到雲端。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。
+接公司的單一登入（現在是示範帳號）、帳號管理畫面、瑕疵影像、部署到雲端。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。

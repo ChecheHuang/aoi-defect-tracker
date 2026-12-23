@@ -22,6 +22,68 @@ namespace AoiTracker.Migrations.SqlServer
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("AoiTracker.Domain.AppUser", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("Username")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Username")
+                        .IsUnique();
+
+                    b.ToTable("APP_USERS", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            DisplayName = "檢視者",
+                            PasswordHash = "AQAAAAIAAYagAAAAEP5en8ar8ATz/3cOeBNpu3UUYIfskxYfXYWnbjTcbJY890z69dL5iQqVes+gJDcCyw==",
+                            Role = "Viewer",
+                            Username = "viewer"
+                        },
+                        new
+                        {
+                            Id = 2,
+                            DisplayName = "品管一",
+                            PasswordHash = "AQAAAAIAAYagAAAAECU7UrdkuzwMeiCP2iBRX4AG1wLLyN5VDDHF9gfG+xbopKetaXuS9+QH0ZmxpNCJKA==",
+                            Role = "Qa",
+                            Username = "qa"
+                        },
+                        new
+                        {
+                            Id = 3,
+                            DisplayName = "品管二",
+                            PasswordHash = "AQAAAAIAAYagAAAAEBvnKJct4JrjgoUDyphftpd2AftnUf3p9HJTS8daGqH3OGHASWZT7NgNs59VksOoog==",
+                            Role = "Qa",
+                            Username = "qa2"
+                        });
+                });
+
             modelBuilder.Entity("AoiTracker.Domain.InspectionBatch", b =>
                 {
                     b.Property<int>("Id")
@@ -159,6 +221,46 @@ namespace AoiTracker.Migrations.SqlServer
                         });
                 });
 
+            modelBuilder.Entity("AoiTracker.Domain.ReviewEvent", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("FromStatus")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<long>("ResultId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("ReviewedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ReviewedBy")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("ToStatus")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ResultId");
+
+                    b.ToTable("REVIEW_EVENTS", (string)null);
+                });
+
             modelBuilder.Entity("AoiTracker.Domain.InspectionResult", b =>
                 {
                     b.HasOne("AoiTracker.Domain.InspectionBatch", null)
@@ -174,6 +276,15 @@ namespace AoiTracker.Migrations.SqlServer
                         .IsRequired();
 
                     b.Navigation("Machine");
+                });
+
+            modelBuilder.Entity("AoiTracker.Domain.ReviewEvent", b =>
+                {
+                    b.HasOne("AoiTracker.Domain.InspectionResult", null)
+                        .WithMany()
+                        .HasForeignKey("ResultId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 #pragma warning restore 612, 618
         }

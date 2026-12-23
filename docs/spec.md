@@ -16,7 +16,7 @@
 
 | MVP 要做 | MVP 不做 |
 |---|---|
-| CSV 匯入（含驗證與錯誤回報） | 登入與權限（之後再加） |
+| CSV 匯入（含驗證與錯誤回報） | 登入與權限（MVP 之後已加：示範帳號、檢視者與品管兩種角色） |
 | 不良品查詢、篩選、分頁 | 即時串接真實機台 |
 | 人工複判（真不良／誤判） | 圖片儲存與瑕疵影像檢視 |
 | 良率報表＋匯出 Excel | 多語系 |
@@ -86,7 +86,7 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 | F1 | 匯入 CSV | `POST /api/batches`（multipart 上傳）→ 匯入結果 |
 | F2 | 匯入紀錄 | `GET /api/batches` |
 | F3 | 查詢檢測結果 | `GET /api/results?from&to&machine&verdict&defectType&reviewStatus&page&pageSize` |
-| F4 | 人工複判 | `PATCH /api/results/{id}/review`（body：status、reviewedBy、note）；只允許 `Pending` 的 NG 片 |
+| F4 | 人工複判 | `PATCH /api/results/{id}/review`（body：status、seenStatus、note）；複判人員取登入身分；已複判的可以改判但要填理由，每次都寫一筆歷史（`GET /api/results/{id}/reviews`） |
 | F5 | 良率統計 | `GET /api/reports/yield?from&to&groupBy=day\|machine` |
 | F6 | 缺陷分佈 | `GET /api/reports/defects?from&to&machine` |
 | F7 | 匯出 Excel | `GET /api/reports/yield.xlsx?from&to` → 兩個工作表：良率、缺陷分佈 |
@@ -144,5 +144,5 @@ web/                        Vue 3 前端
 ## 9. 已決定
 
 1. 前端圖表庫：**ECharts**。
-2. 複判歷史：MVP **只存最後一次**，之後要稽核再加歷史表。
+2. 複判歷史：MVP 只存最後一次；後來加了 `REVIEW_EVENTS` 歷史表與改判（見 `docs/design.md`）。
 3. 時區：資料庫**存 UTC**。CSV 的時間視為台灣時間（UTC+8），匯入時轉 UTC；API 回傳 UTC（ISO 8601 含 `Z`），前端顯示時轉台灣時間。報表「依日」分組以台灣日期為準。

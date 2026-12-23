@@ -1,5 +1,6 @@
 using AoiTracker.Domain;
 using AoiTracker.Infrastructure;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -22,7 +23,11 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
         DateOnly From, DateOnly To, string? Machine = null, AoiVerdict? Verdict = null,
         DefectType? DefectType = null, ReviewStatus? ReviewStatus = null, int Page = 1, int PageSize = 50);
 
-    public sealed record ReviewRequest(ReviewStatus Status, string ReviewedBy, string? Note);
+    // 複判人員不由前端傳：一律取登入身分，才不能冒用別人的名字
+    // SeenStatus：送出時畫面上顯示的複判狀態，跟資料庫現況不同就回 409
+    public sealed record ReviewRequest(ReviewStatus Status, ReviewStatus SeenStatus, string? Note);
+
+    public sealed record ReviewEventDto(ReviewStatus FromStatus, ReviewStatus ToStatus, string ReviewedBy, DateTime ReviewedAtUtc, string? Note);
 
     /// <summary>查詢檢測結果。from、to 是台灣日期，含頭含尾。</summary>
     [HttpGet]
@@ -52,8 +57,9 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
         return new PagedResult<ResultDto>(items, total, page, pageSize);
     }
 
-    /// <summary>複判一片待複判的 NG 面板。</summary>
+    /// <summary>複判一片 NG 面板。已複判過的可以改判，但必須填理由；每一次都會留下一筆歷史。</summary>
     [HttpPatch("{id:long}/review")]
+    [Authorize(Roles = nameof(UserRole.Qa))]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -63,9 +69,26 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
         var result = await db.Results.FindAsync([id], ct);
         if (result is null) return NotFound();
 
-        var decision = ReviewDecision.Create(request.Status, request.ReviewedBy, clock.GetUtcNow().UtcDateTime, request.Note);
-        result.ApplyReview(decision);
+        var decision = ReviewDecision.Create(request.Status, request.SeenStatus, User.Identity!.Name!, clock.GetUtcNow().UtcDateTime, request.Note);
+        // 狀態更新與歷史新增在同一次 SaveChanges，也就是同一個交易：不會只成功一半
+        db.ReviewEvents.Add(result.ApplyReview(decision));
         await db.SaveChangesAsync(ct);
         return NoContent();
+    }
+
+    /// <summary>一片面板的複判歷史，由舊到新。</summary>
+    [HttpGet("{id:long}/reviews")]
+    [ProducesResponseType<IReadOnlyList<ReviewEventDto>>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<IReadOnlyList<ReviewEventDto>>> Reviews(long id, CancellationToken ct)
+    {
+        if (!await db.Results.AnyAsync(r => r.Id == id, ct)) return NotFound();
+
+        return await db.ReviewEvents
+            .Where(v => v.ResultId == id)
+            .OrderBy(v => v.ReviewedAtUtc)
+            .ThenBy(v => v.Id)
+            .Select(v => new ReviewEventDto(v.FromStatus, v.ToStatus, v.ReviewedBy, v.ReviewedAtUtc, v.Note))
+            .ToListAsync(ct);
     }
 }

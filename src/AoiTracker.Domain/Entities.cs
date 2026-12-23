@@ -31,35 +31,82 @@ public class InspectionResult
     public DateTime? ReviewedAtUtc { get; set; }
     public string? ReviewNote { get; set; }
 
-    // MVP 只存最後一次複判，所以不讓已複判的紀錄被覆蓋
-    public void ApplyReview(ReviewDecision decision)
+    // 這一列只留「目前」的複判結果，查詢與報表不必再去算歷史；
+    // 每一次複判（含改判）另外回傳一筆 ReviewEvent，由呼叫端在同一個交易裡存進歷史表
+    public ReviewEvent ApplyReview(ReviewDecision decision)
     {
-        if (ReviewStatus != ReviewStatus.Pending)
-            throw new DomainException($"只有待複判的 NG 片可以複判，目前狀態為 {ReviewStatus}");
+        // 可以改判之後，「只有待複判才能判」這道關卡不在了：複判的人按下去時畫面上看到的狀態，
+        // 可能已經被別人改掉。不檢查的話，後送出的人會在不知情的情況下蓋掉前一個人的判斷
+        if (ReviewStatus != decision.SeenStatus)
+            throw new StaleReviewException();
+        if (ReviewStatus == ReviewStatus.NotRequired)
+            throw new DomainException("AOI 判定 OK 的面板不需要複判");
+        if (ReviewStatus == decision.Status)
+            throw new DomainException("複判結果與目前相同");
+        // 第一次複判可以不寫備註；推翻別人或自己先前的判斷要說明原因，之後追查才看得懂
+        if (ReviewStatus != ReviewStatus.Pending && decision.Note is null)
+            throw new DomainException("改判必須填寫理由");
+
+        var reviewEvent = new ReviewEvent
+        {
+            ResultId = Id,
+            FromStatus = ReviewStatus,
+            ToStatus = decision.Status,
+            ReviewedBy = decision.ReviewedBy,
+            ReviewedAtUtc = decision.ReviewedAtUtc,
+            Note = decision.Note,
+        };
 
         ReviewStatus = decision.Status;
         ReviewedBy = decision.ReviewedBy;
         ReviewedAtUtc = decision.ReviewedAtUtc;
         ReviewNote = decision.Note;
+        return reviewEvent;
     }
+}
+
+// 複判歷史：只新增、不修改也不刪除，所以屬性都是 init
+public class ReviewEvent
+{
+    public long Id { get; init; }
+    public long ResultId { get; init; }
+    public ReviewStatus FromStatus { get; init; }
+    public ReviewStatus ToStatus { get; init; }
+    public required string ReviewedBy { get; init; }
+    public DateTime ReviewedAtUtc { get; init; }
+    public string? Note { get; init; }
+}
+
+public class AppUser
+{
+    public int Id { get; set; }
+    public required string Username { get; set; }
+    public required string DisplayName { get; set; }
+    public required string PasswordHash { get; set; }
+    public UserRole Role { get; set; }
 }
 
 public sealed record ReviewDecision
 {
     public ReviewStatus Status { get; }
+    public ReviewStatus SeenStatus { get; }
     public string ReviewedBy { get; }
     public DateTime ReviewedAtUtc { get; }
     public string? Note { get; }
 
-    private ReviewDecision(ReviewStatus status, string reviewedBy, DateTime reviewedAtUtc, string? note)
+    public const int MaxNoteLength = 500;
+
+    private ReviewDecision(ReviewStatus status, ReviewStatus seenStatus, string reviewedBy, DateTime reviewedAtUtc, string? note)
     {
         Status = status;
+        SeenStatus = seenStatus;
         ReviewedBy = reviewedBy;
         ReviewedAtUtc = reviewedAtUtc;
         Note = note;
     }
 
-    public static ReviewDecision Create(ReviewStatus status, string reviewedBy, DateTime reviewedAtUtc, string? note)
+    /// <param name="seenStatus">複判的人送出時，畫面上看到的複判狀態。</param>
+    public static ReviewDecision Create(ReviewStatus status, ReviewStatus seenStatus, string reviewedBy, DateTime reviewedAtUtc, string? note)
     {
         if (status is not (ReviewStatus.ConfirmedDefect or ReviewStatus.FalseCall))
             throw new DomainException("複判結果只能是 ConfirmedDefect 或 FalseCall");
@@ -68,8 +115,16 @@ public sealed record ReviewDecision
         if (reviewedAtUtc.Kind != DateTimeKind.Utc)
             throw new DomainException("複判時間必須是 UTC");
 
-        return new ReviewDecision(status, reviewedBy.Trim(), reviewedAtUtc, string.IsNullOrWhiteSpace(note) ? null : note.Trim());
+        var trimmedNote = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+        // 資料庫欄位只有這麼長；在這裡擋下來回 400，不要等到寫入才變成 500
+        if (trimmedNote?.Length > MaxNoteLength)
+            throw new DomainException($"備註最多 {MaxNoteLength} 個字");
+
+        return new ReviewDecision(status, seenStatus, reviewedBy.Trim(), reviewedAtUtc, trimmedNote);
     }
 }
 
 public class DomainException(string message) : Exception(message);
+
+/// <summary>複判的人看到的狀態已經不是最新的。</summary>
+public class StaleReviewException() : Exception("這片面板剛被其他人複判過，請重新查詢");

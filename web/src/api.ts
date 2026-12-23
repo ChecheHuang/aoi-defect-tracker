@@ -1,3 +1,5 @@
+import { session, signOut, type Session } from './session'
+
 export type AoiVerdict = 'Ok' | 'Ng'
 export type DefectType = 'Scratch' | 'Particle' | 'Mura' | 'DeadPixel' | 'Other'
 export type ReviewStatus = 'NotRequired' | 'Pending' | 'ConfirmedDefect' | 'FalseCall'
@@ -31,6 +33,14 @@ export interface InspectionResult {
   reviewedBy: string | null
   reviewedAtUtc: string | null
   reviewNote: string | null
+}
+
+export interface ReviewEvent {
+  fromStatus: ReviewStatus
+  toStatus: ReviewStatus
+  reviewedBy: string
+  reviewedAtUtc: string
+  note: string | null
 }
 
 export interface Paged<T> { items: T[]; total: number; page: number; pageSize: number }
@@ -70,15 +80,39 @@ const toQueryString = (params: object): string =>
       .map(([key, value]) => [key, String(value)]),
   ).toString()
 
-// 後端錯誤是 Problem Details，title 就是要給使用者看的訊息
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
-  if (!response.ok) {
-    const problem = await response.json().catch(() => null)
-    throw new ApiError(problem?.title ?? `請求失敗（${response.status}）`)
+const HTTP_UNAUTHORIZED = 401
+const HTTP_FORBIDDEN = 403
+
+// 每個請求都帶上登入的 token。後端錯誤是 Problem Details，title 就是要給使用者看的訊息
+async function send(path: string, init?: RequestInit): Promise<Response> {
+  const token = session.value?.token
+  const response = await fetch(path, {
+    ...init,
+    headers: { ...init?.headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+  })
+  if (response.ok) return response
+
+  // 帶著 token 還被拒絕，代表 token 過期或失效：回到登入畫面
+  if (response.status === HTTP_UNAUTHORIZED && token) {
+    signOut()
+    throw new ApiError('登入已過期，請重新登入')
   }
+  if (response.status === HTTP_FORBIDDEN) throw new ApiError('這個帳號沒有權限執行這個操作')
+  const problem = await response.json().catch(() => null)
+  throw new ApiError(problem?.title ?? `請求失敗（${response.status}）`)
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await send(path, init)
   return response.status === 204 ? (undefined as T) : response.json()
 }
+
+export const login = ({ username, password }: { username: string; password: string }) =>
+  request<Session>('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  })
 
 export const getMachines = () => request<Machine[]>('/api/machines')
 
@@ -93,12 +127,15 @@ export function importCsv(file: File): Promise<ImportResult> {
 export const queryResults = (query: ResultQuery) =>
   request<Paged<InspectionResult>>(`/api/results?${toQueryString(query)}`)
 
-export const reviewResult = ({ id, status, reviewedBy, note }: { id: number; status: 'ConfirmedDefect' | 'FalseCall'; reviewedBy: string; note?: string }) =>
+// seenStatus：送出時畫面上顯示的狀態。別人在這段時間判過的話後端回 409，不會蓋掉對方的判斷
+export const reviewResult = ({ id, status, seenStatus, note }: { id: number; status: 'ConfirmedDefect' | 'FalseCall'; seenStatus: ReviewStatus; note?: string }) =>
   request<void>(`/api/results/${id}/review`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status, reviewedBy, note }),
+    body: JSON.stringify({ status, seenStatus, note }),
   })
+
+export const getReviews = (id: number) => request<ReviewEvent[]>(`/api/results/${id}/reviews`)
 
 export const getYield = ({ from, to, groupBy }: { from: string; to: string; groupBy: YieldGrouping }) =>
   request<YieldSummary[]>(`/api/reports/yield?${toQueryString({ from, to, groupBy })}`)
@@ -106,5 +143,14 @@ export const getYield = ({ from, to, groupBy }: { from: string; to: string; grou
 export const getDefects = ({ from, to }: { from: string; to: string }) =>
   request<DefectCount[]>(`/api/reports/defects?${toQueryString({ from, to })}`)
 
-export const excelUrl = ({ from, to }: { from: string; to: string }) =>
-  `/api/reports/yield.xlsx?${toQueryString({ from, to })}`
+// 連結（<a href>）不會帶 Authorization，所以改成用 fetch 抓回來再交給瀏覽器下載
+export async function downloadExcel({ from, to }: { from: string; to: string }): Promise<void> {
+  const response = await send(`/api/reports/yield.xlsx?${toQueryString({ from, to })}`)
+  const url = URL.createObjectURL(await response.blob())
+  const link = Object.assign(document.createElement('a'), {
+    href: url,
+    download: `aoi-yield-${from.replaceAll('-', '')}-${to.replaceAll('-', '')}.xlsx`,
+  })
+  link.click()
+  URL.revokeObjectURL(url)
+}

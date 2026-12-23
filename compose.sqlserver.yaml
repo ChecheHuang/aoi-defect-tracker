@@ -24,6 +24,7 @@ services:
       Database__Provider: SqlServer
       ConnectionStrings__Aoi: Server=mssql;Database=aoi;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True
       Database__MigrateOnStartup: "true"
+      Auth__SigningKey: ${AUTH_SIGNING_KEY:?請在 .env 設定 AUTH_SIGNING_KEY（至少 32 個字元的隨機字串）}
     ports:
       - "5080:8080"
     healthcheck:

@@ -24,6 +24,8 @@ jobs:
       - run: dotnet test AoiTracker.slnx -c Release --no-build
 
   docker-image:
+    # 測試沒過就不建置也不推映像，壞掉的版本才不會被標成 latest
+    needs: [dotnet, sqlserver]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -95,7 +97,7 @@ jobs:
         run: |
           dotnet run --project src/AoiTracker.Api -c Release --urls http://localhost:5080 > api.log 2>&1 &
           for i in $(seq 1 60); do
-            curl -sf http://localhost:5080/api/machines && exit 0
+            curl -sf http://localhost:5080/healthz/ready && exit 0
             sleep 2
           done
           cat api.log
@@ -103,11 +105,17 @@ jobs:
         env:
           Database__Provider: SqlServer
           Database__MigrateOnStartup: "true"
+          Auth__SigningKey: ci-only-signing-key-${{ github.run_id }}-0123456789abcdef
           ConnectionStrings__Aoi: Server=localhost;Database=aoi;User Id=sa;Password=${{ env.MSSQL_SA_PASSWORD }};TrustServerCertificate=True
       - name: 匯入範例 CSV 並查報表
         run: |
-          curl -sf -F "file=@samples/aoi-20261207.csv" http://localhost:5080/api/batches
-          curl -sf "http://localhost:5080/api/reports/yield?from=2026-12-07&to=2026-12-07&groupBy=machine"
-          curl -sf "http://localhost:5080/api/results?from=2026-12-07&to=2026-12-07" > /dev/null
+          TOKEN=$(curl -sf -H "Content-Type: application/json" -d '{"username":"qa","password":"demo-qa"}' http://localhost:5080/api/auth/login | jq -r .token)
+          AUTH="Authorization: Bearer $TOKEN"
+          # 只看 HTTP 狀態不夠：匯入 0 筆、報表是空的也會回 200，所以檢查內容
+          curl -sf -H "$AUTH" -F "file=@samples/aoi-20261207.csv" http://localhost:5080/api/batches | jq -e '.accepted > 0'
+          curl -sf -H "$AUTH" "http://localhost:5080/api/reports/yield?from=2026-12-07&to=2026-12-07&groupBy=machine" | jq -e 'length == 3'
+          curl -sf -H "$AUTH" "http://localhost:5080/api/results?from=2026-12-07&to=2026-12-07" | jq -e '.total > 0'
+          # 沒帶 token 要被擋
+          test "$(curl -s -o /dev/null -w '%{http_code}' 'http://localhost:5080/api/results?from=2026-12-07&to=2026-12-07')" = 401
       - if: failure()
         run: cat api.log

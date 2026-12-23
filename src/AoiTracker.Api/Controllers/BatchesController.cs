@@ -1,6 +1,8 @@
 using System.Text;
 using AoiTracker.Api.Imports;
+using AoiTracker.Domain;
 using AoiTracker.Infrastructure;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,6 +19,7 @@ public class BatchesController(AoiDbContext db, CsvImporter importer) : Controll
 
     /// <summary>上傳 AOI 檢測結果 CSV。錯誤列略過並回報，其餘照常匯入。</summary>
     [HttpPost]
+    [Authorize(Roles = nameof(UserRole.Qa))]
     [RequestSizeLimit(MaxFileBytes)]
     [ProducesResponseType<ImportResult>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

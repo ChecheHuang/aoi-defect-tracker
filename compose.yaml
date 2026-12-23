@@ -23,6 +23,7 @@ services:
     environment:
       ConnectionStrings__Aoi: User Id=aoi;Password=${APP_USER_PASSWORD};Data Source=oracle:1521/FREEPDB1
       Database__MigrateOnStartup: "true"
+      Auth__SigningKey: ${AUTH_SIGNING_KEY:?請在 .env 設定 AUTH_SIGNING_KEY（至少 32 個字元的隨機字串）}
     ports:
       - "5080:8080"
     healthcheck:

@@ -1,7 +1,10 @@
 using System.Text.Json.Serialization;
+using AoiTracker.Api.Auth;
 using AoiTracker.Api.Imports;
 using AoiTracker.Domain;
 using AoiTracker.Infrastructure;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 
@@ -20,6 +23,30 @@ builder.Services.AddDbContext<AoiDbContext>(options => _ = provider switch
 });
 builder.Services.AddScoped<CsvImporter>();
 builder.Services.AddSingleton(TimeProvider.System);
+
+var signingKey = TokenIssuer.CreateKey(builder.Configuration["Auth:SigningKey"]);
+builder.Services.AddSingleton(signingKey);
+builder.Services.AddSingleton<TokenIssuer>();
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        // 不做 claim 名稱轉換，token 裡寫什麼就讀什麼
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters = new()
+        {
+            IssuerSigningKey = signingKey,
+            // 只有這一個 API 發與收 token，沒有其他發行者或對象要區分
+            ValidateIssuer = false,
+            ValidateAudience = false,
+            NameClaimType = AuthClaims.Username,
+            RoleClaimType = AuthClaims.Role,
+            ClockSkew = TimeSpan.FromMinutes(1),
+        };
+    });
+// 預設全部要登入，新增端點時忘了標也不會變成公開；要公開的（登入、健康檢查）個別標 AllowAnonymous
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 
 builder.Services
     .AddControllers()
@@ -44,7 +71,8 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
     var (status, title) = error switch
     {
         DomainException => (StatusCodes.Status400BadRequest, error.Message),
-        DbUpdateConcurrencyException => (StatusCodes.Status409Conflict, "這片面板剛被其他人複判過，請重新查詢"),
+        // 兩種情況是同一件事：送出時看到的狀態過期了（StaleReview），或讀出來到寫回去之間被改掉（併發權杖）
+        StaleReviewException or DbUpdateConcurrencyException => (StatusCodes.Status409Conflict, new StaleReviewException().Message),
         ImportConflictException => (StatusCodes.Status409Conflict, error.Message),
         _ => (StatusCodes.Status500InternalServerError, "伺服器發生未預期的錯誤"),
     };
@@ -55,10 +83,12 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 app.UseSwagger();
 app.UseSwaggerUI();
 app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
 app.MapControllers();
 // live：程序有在回應就算活著（給容器重啟判斷用）；ready：連得上資料庫才算就緒（給流量切換判斷用）
-app.MapHealthChecks("/healthz/live", new() { Predicate = _ => false });
-app.MapHealthChecks("/healthz/ready", new() { Predicate = check => check.Tags.Contains("ready") });
+app.MapHealthChecks("/healthz/live", new() { Predicate = _ => false }).AllowAnonymous();
+app.MapHealthChecks("/healthz/ready", new() { Predicate = check => check.Tags.Contains("ready") }).AllowAnonymous();
 
 if (app.Configuration.GetValue("Database:MigrateOnStartup", defaultValue: false))
 {

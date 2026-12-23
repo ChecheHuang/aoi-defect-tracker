@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import {
-  ApiError, DEFECT_TYPES, getMachines, queryResults, reviewResult,
-  type AoiVerdict, type DefectType, type InspectionResult, type Machine, type Paged, type ReviewStatus,
+  ApiError, DEFECT_TYPES, getMachines, getReviews, queryResults, reviewResult,
+  type AoiVerdict, type DefectType, type InspectionResult, type Machine, type Paged, type ReviewEvent, type ReviewStatus,
 } from '../api'
 import DateRange from '../components/DateRange.vue'
 import { addDays, DEFECT_LABELS, formatTaipei, REVIEW_LABELS, taipeiToday } from '../format'
+import { canImportAndReview } from '../session'
 
 const PAGE_SIZE = 50
 
@@ -25,8 +26,23 @@ const error = ref('')
 
 const reviewing = ref<InspectionResult | null>(null)
 const dialog = ref<HTMLDialogElement | null>(null)
-const reviewForm = reactive({ reviewedBy: '', note: '' })
+const reviewForm = reactive({ note: '' })
 const reviewError = ref('')
+const history = ref<ReviewEvent[]>([])
+
+type Verdict = 'ConfirmedDefect' | 'FalseCall'
+const VERDICTS: Verdict[] = ['ConfirmedDefect', 'FalseCall']
+
+const isRejudging = computed(() => reviewing.value !== null && reviewing.value.reviewStatus !== 'Pending')
+// 已經是這個結果的按鈕不顯示；改判一定要寫理由
+const availableVerdicts = computed(() => VERDICTS.filter((v) => v !== reviewing.value?.reviewStatus))
+const canSubmit = computed(() => !isRejudging.value || reviewForm.note.trim() !== '')
+
+const rowAction = (row: InspectionResult): string | null => {
+  if (row.reviewStatus === 'NotRequired') return null
+  if (!canImportAndReview.value) return row.reviewStatus === 'Pending' ? null : '歷史'
+  return row.reviewStatus === 'Pending' ? '複判' : '改判'
+}
 
 const totalPages = computed(() => (data.value ? Math.max(1, Math.ceil(data.value.total / PAGE_SIZE)) : 1))
 
@@ -54,10 +70,16 @@ watch(filters, () => {
 })
 watch(page, load)
 
-const openReview = (row: InspectionResult) => {
+async function openReview(row: InspectionResult) {
   reviewing.value = row
   reviewError.value = ''
   reviewForm.note = ''
+  history.value = []
+  try {
+    history.value = await getReviews(row.id)
+  } catch (e) {
+    reviewError.value = e instanceof ApiError ? e.message : '讀取複判歷史失敗'
+  }
 }
 
 // 要用 showModal() 才會有遮罩，Esc 也才能關
@@ -67,16 +89,17 @@ watch(reviewing, async (row) => {
   if (!row && dialog.value?.open) dialog.value.close()
 })
 
-async function submitReview(status: 'ConfirmedDefect' | 'FalseCall') {
+async function submitReview(status: Verdict) {
   if (!reviewing.value) return
   reviewError.value = ''
   try {
-    await reviewResult({ id: reviewing.value.id, status, reviewedBy: reviewForm.reviewedBy, note: reviewForm.note || undefined })
+    await reviewResult({ id: reviewing.value.id, status, seenStatus: reviewing.value.reviewStatus, note: reviewForm.note || undefined })
     reviewing.value = null
-    await load()
   } catch (e) {
     reviewError.value = e instanceof ApiError ? e.message : '複判失敗'
   }
+  // 失敗也要重抓：被別人搶先判過時，清單上那一列已經過期了
+  await load()
 }
 
 onMounted(async () => {
@@ -130,7 +153,7 @@ onMounted(async () => {
             <td>{{ r.defectType ? DEFECT_LABELS[r.defectType] : '—' }}</td>
             <td><span class="tag" :class="r.reviewStatus">{{ REVIEW_LABELS[r.reviewStatus] }}</span></td>
             <td>{{ r.reviewedBy ?? '—' }}</td>
-            <td><button v-if="r.reviewStatus === 'Pending'" type="button" @click="openReview(r)">複判</button></td>
+            <td><button v-if="rowAction(r)" type="button" @click="openReview(r)">{{ rowAction(r) }}</button></td>
           </tr>
           <tr v-if="!data.items.length"><td colspan="8" class="muted">沒有符合條件的資料</td></tr>
         </tbody>
@@ -144,17 +167,37 @@ onMounted(async () => {
 
     <dialog ref="dialog" class="dialog" @close="reviewing = null">
       <form v-if="reviewing" method="dialog" @submit.prevent>
-        <h3>複判 {{ reviewing.panelSerial }}</h3>
+        <h3>{{ rowAction(reviewing) }} {{ reviewing.panelSerial }}</h3>
         <p class="muted">
           {{ reviewing.machineCode }}・{{ formatTaipei(reviewing.inspectedAtUtc) }}・AOI 判定：{{ reviewing.defectType ? DEFECT_LABELS[reviewing.defectType] : '' }}
         </p>
-        <label>複判人員 <input v-model="reviewForm.reviewedBy" required maxlength="50" autofocus /></label>
-        <label>備註 <textarea v-model="reviewForm.note" maxlength="500" rows="2" /></label>
+        <table v-if="history.length" class="history">
+          <caption>複判歷史</caption>
+          <thead><tr><th>時間</th><th>人員</th><th>變更</th><th>備註</th></tr></thead>
+          <tbody>
+            <tr v-for="h in history" :key="h.reviewedAtUtc + h.toStatus">
+              <td>{{ formatTaipei(h.reviewedAtUtc) }}</td>
+              <td>{{ h.reviewedBy }}</td>
+              <td>{{ REVIEW_LABELS[h.fromStatus] }} → {{ REVIEW_LABELS[h.toStatus] }}</td>
+              <td>{{ h.note ?? '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <label v-if="canImportAndReview">
+          {{ isRejudging ? '改判理由（必填）' : '備註' }}
+          <textarea v-model="reviewForm.note" maxlength="500" rows="2" :required="isRejudging" autofocus />
+        </label>
         <p v-if="reviewError" class="error" role="alert">{{ reviewError }}</p>
         <div class="actions">
-          <button type="button" class="danger" :disabled="!reviewForm.reviewedBy.trim()" @click="submitReview('ConfirmedDefect')">真不良</button>
-          <button type="button" class="primary" :disabled="!reviewForm.reviewedBy.trim()" @click="submitReview('FalseCall')">誤判</button>
-          <button type="button" @click="reviewing = null">取消</button>
+          <template v-if="canImportAndReview">
+            <button
+              v-for="v in availableVerdicts" :key="v" type="button"
+              :class="v === 'ConfirmedDefect' ? 'danger' : 'primary'" :disabled="!canSubmit" @click="submitReview(v)"
+            >
+              {{ isRejudging ? '改判為' : '' }}{{ REVIEW_LABELS[v] }}
+            </button>
+          </template>
+          <button type="button" @click="reviewing = null">{{ canImportAndReview ? '取消' : '關閉' }}</button>
         </div>
       </form>
     </dialog>
