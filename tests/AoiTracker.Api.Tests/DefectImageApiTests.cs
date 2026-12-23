@@ -13,7 +13,12 @@ namespace AoiTracker.Api.Tests;
 [Collection(ApiCollection.Name)]
 public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
 {
-    private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    private static readonly byte[] PngHeader =
+    [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        // IHDR：長度 13、型別、寬 64、高 48、其餘欄位（CRC 不檢查）
+        0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 64, 0, 0, 0, 48, 8, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
 
     private HttpClient Qa { get; set; } = null!;
 
@@ -21,13 +26,17 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
     {
         Qa = await fixture.ClientAsAsync("qa");
         // 預設回「疑似誤判」；要別的回應的測試自己改
-        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.9);
+        fixture.Gemini.Reset(() => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.9));
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
 
-    // 只要開頭是 PNG 簽章就能通過驗證；後面放不同內容，雜湊值才不會相同
-    private static byte[] Png(string marker) => [.. PngSignature, .. Encoding.UTF8.GetBytes(marker)];
+    // 只要有 PNG 簽章與 IHDR 就能通過驗證（不解碼）；後面放不同內容，雜湊值才不會相同
+    private static byte[] Png(string marker) => [.. PngHeader, .. Encoding.UTF8.GetBytes(marker)];
+
+    // SOI + SOF0（高 48、寬 64）+ EOI
+    private static readonly byte[] Jpeg =
+        [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 48, 0x00, 64, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xD9];
 
     private static MultipartFormDataContent ImageForm(byte[] content, string fileName = "defect.png") =>
         new() { { new ByteArrayContent(content), "file", fileName } };
@@ -136,7 +145,8 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
         var html = await Qa.PostAsync($"/api/results/{ng}/images", ImageForm(Encoding.UTF8.GetBytes("<html><script>alert(1)</script>"), fileName: "x.png"));
         var okPanel = await Qa.PostAsync($"/api/results/{ok}/images", ImageForm(Png("img-4-ok")));
         var duplicate = await Qa.PostAsync($"/api/results/{ng}/images", ImageForm(Png("img-4")));
-        var tooBig = await Qa.PostAsync($"/api/results/{ng}/images", ImageForm([.. PngSignature, .. new byte[5 * 1024 * 1024]]));
+        var tooBig = await Qa.PostAsync($"/api/results/{ng}/images", ImageForm([.. PngHeader, .. new byte[5 * 1024 * 1024]]));
+        var empty = await Qa.PostAsync($"/api/results/{ng}/images", ImageForm([]));
         var missing = await Qa.PostAsync("/api/results/999999999/images", ImageForm(Png("img-4-missing")));
 
         Assert.Equal(HttpStatusCode.BadRequest, html.StatusCode);
@@ -144,6 +154,7 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
         Assert.Contains("已經上傳過", (await ReadJson(duplicate)).GetProperty("title").GetString());
         Assert.Equal(HttpStatusCode.BadRequest, tooBig.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         Assert.Single((await ReadJson(await Qa.GetAsync($"/api/results/{ng}/images"))).EnumerateArray());
     }
@@ -158,7 +169,10 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
         var imageId = failed.GetProperty("id").GetInt64();
 
         Assert.Equal("Failed", failed.GetProperty("ai").GetProperty("status").GetString());
-        Assert.Contains("503", failed.GetProperty("ai").GetProperty("error").GetString());
+        var error = failed.GetProperty("ai").GetProperty("error").GetString();
+        Assert.Contains("503", error);
+        // 服務端的錯誤原文（可能有專案資訊）只留在 log，不給檢視者看
+        Assert.DoesNotContain("overloaded", error);
 
         fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Particle", confidence: 0.7);
         var retried = await ReadJson(await Qa.PostAsync($"/api/images/{imageId}/assessment", null));
@@ -179,7 +193,129 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
         var image = await Upload(id, Png("img-6"));
 
         Assert.Equal("Failed", image.GetProperty("ai").GetProperty("status").GetString());
-        Assert.Contains("無法解讀", image.GetProperty("ai").GetProperty("error").GetString());
+        Assert.Contains("格式不正確", image.GetProperty("ai").GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task 模型沒有回傳結果_例如被安全機制擋下_記成失敗()
+    {
+        var id = await ImportPanel(date: "2026-10-09", serial: "P-IMG-9");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Json(HttpStatusCode.OK, """{"candidates":[],"promptFeedback":{"blockReason":"SAFETY"}}""");
+
+        var image = await Upload(id, Png("img-9"));
+
+        Assert.Equal("Failed", image.GetProperty("ai").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task 回應裡的思考片段不當成答案()
+    {
+        var id = await ImportPanel(date: "2026-10-10", serial: "P-IMG-10");
+        var answer = """{"verdict":"ConfirmedDefect","defectType":"Mura","confidence":0.6,"reason":"大面積亮度不均"}""";
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
+        {
+            candidates = new[] { new { content = new { parts = new object[] { new { text = "先看左上角…", thought = true }, new { text = answer } } } } },
+        }));
+
+        var image = await Upload(id, Png("img-10"));
+
+        Assert.Equal("Succeeded", image.GetProperty("ai").GetProperty("status").GetString());
+        Assert.Equal("Mura", image.GetProperty("ai").GetProperty("defectType").GetString());
+    }
+
+    [Fact]
+    public async Task 呼叫模型逾時_記成失敗並說明是逾時()
+    {
+        var id = await ImportPanel(date: "2026-10-11", serial: "P-IMG-11");
+        fixture.Gemini.Respond = () => throw new TaskCanceledException("模擬 HttpClient 逾時", new TimeoutException());
+
+        var image = await Upload(id, Png("img-11"));
+
+        Assert.Equal("Failed", image.GetProperty("ai").GetProperty("status").GetString());
+        Assert.Contains("逾時", image.GetProperty("ai").GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task JPEG可以上傳_回傳的內容類型依檔案簽章判斷()
+    {
+        var id = await ImportPanel(date: "2026-10-12", serial: "P-IMG-12");
+
+        var response = await Qa.PostAsync($"/api/results/{id}/images", ImageForm(Jpeg, fileName: "photo.png"));
+        var image = await ReadJson(response);
+        var content = await Qa.GetAsync($"/api/images/{image.GetProperty("id").GetInt64()}/content");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal("image/jpeg", image.GetProperty("contentType").GetString());
+        Assert.Equal("image/jpeg", content.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task 兩人同時上傳同一張圖_只存一張_另一個回400()
+    {
+        var id = await ImportPanel(date: "2026-10-13", serial: "P-IMG-13");
+        var otherQa = await fixture.ClientAsAsync("qa2");
+
+        var responses = await Task.WhenAll(
+            Qa.PostAsync($"/api/results/{id}/images", ImageForm(Png("img-13"))),
+            otherQa.PostAsync($"/api/results/{id}/images", ImageForm(Png("img-13"))));
+
+        Assert.Equal([HttpStatusCode.Created, HttpStatusCode.BadRequest], responses.Select(r => r.StatusCode).OrderBy(s => s == HttpStatusCode.BadRequest));
+        Assert.Single((await ReadJson(await Qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray());
+        // 沒寫進資料庫的那份檔案也要清掉
+        Assert.Single(Directory.GetFiles(fixture.ImageRoot, "*", SearchOption.AllDirectories), f => File.ReadAllBytes(f).SequenceEqual(Png("img-13")));
+    }
+
+    [Fact]
+    public async Task 上傳還在等模型時按重新初判_回409_不會兩次互蓋()
+    {
+        var id = await ImportPanel(date: "2026-10-14", serial: "P-IMG-14");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Scratch", confidence: 0.9);
+        fixture.Gemini.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var uploading = Qa.PostAsync($"/api/results/{id}/images", ImageForm(Png("img-14")));
+        await fixture.Gemini.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        var imageId = (await ReadJson(await Qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray().Single().GetProperty("id").GetInt64();
+        var meanwhile = await Qa.PostAsync($"/api/images/{imageId}/assessment", null);
+        fixture.Gemini.Hold.SetResult();
+        var uploaded = await uploading;
+
+        Assert.Equal(HttpStatusCode.Conflict, meanwhile.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, uploaded.StatusCode);
+        Assert.Equal("Succeeded", (await ReadJson(uploaded)).GetProperty("ai").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task 兩人同時按重新初判_只有一個去問模型()
+    {
+        var id = await ImportPanel(date: "2026-10-15", serial: "P-IMG-15");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Json(HttpStatusCode.ServiceUnavailable, "{}");
+        var imageId = (await Upload(id, Png("img-15"))).GetProperty("id").GetInt64();
+        var otherQa = await fixture.ClientAsAsync("qa2");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.7);
+        var before = fixture.Gemini.Received.Count;
+
+        var responses = await Task.WhenAll(
+            Qa.PostAsync($"/api/images/{imageId}/assessment", null),
+            otherQa.PostAsync($"/api/images/{imageId}/assessment", null));
+
+        // 後到的那個：還在處理中（409），或前一個已經成功（400：已經有建議）
+        var statuses = responses.Select(r => r.StatusCode).ToList();
+        Assert.Single(statuses, HttpStatusCode.OK);
+        Assert.Single(statuses, s => s is HttpStatusCode.Conflict or HttpStatusCode.BadRequest);
+        Assert.Equal(before + 1, fixture.Gemini.Received.Count);
+    }
+
+    [Fact]
+    public async Task 重新初判時影像檔不見了_回404()
+    {
+        var id = await ImportPanel(date: "2026-10-16", serial: "P-IMG-16");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Json(HttpStatusCode.ServiceUnavailable, "{}");
+        var imageId = (await Upload(id, Png("img-16"))).GetProperty("id").GetInt64();
+        File.Delete(Directory.GetFiles(fixture.ImageRoot, "*", SearchOption.AllDirectories).Single(f => File.ReadAllBytes(f).SequenceEqual(Png("img-16"))));
+
+        var response = await Qa.PostAsync($"/api/images/{imageId}/assessment", null);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
     [Fact]

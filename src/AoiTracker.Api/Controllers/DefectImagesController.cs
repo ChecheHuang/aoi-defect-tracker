@@ -16,10 +16,10 @@ public class DefectImagesController(AoiDbContext db, DefectImageService images, 
     // 跟 CSV 上傳一樣，multipart 的分隔線與標頭會比檔案本身多一點
     private const long MultipartOverheadBytes = 64 * 1024;
 
-    /// <summary>AI 初判。Status 不是 Succeeded 時，Verdict 等欄位都是 null。</summary>
+    /// <summary>AI 初判。Status 不是 Succeeded 時，Verdict 等欄位都是 null；RequestedAtUtc 是這一次初判開始的時間。</summary>
     public sealed record AiSuggestionDto(
         AiAssessmentStatus Status, ReviewStatus? Verdict, DefectType? DefectType, double? Confidence,
-        string? Reason, string? Model, string? Error, DateTime? AssessedAtUtc);
+        string? Reason, string? Model, string? Error, DateTime? AssessedAtUtc, DateTime? RequestedAtUtc);
 
     public sealed record DefectImageDto(
         long Id, long ResultId, string ContentType, long SizeBytes, string Sha256,
@@ -91,12 +91,16 @@ public class DefectImagesController(AoiDbContext db, DefectImageService images, 
         return File(bytes, image.ContentType, lastModified: null, entityTag: new EntityTagHeaderValue($"\"{image.Sha256}\""));
     }
 
-    /// <summary>重新請視覺模型初判（上次失敗、當時沒設定金鑰）。已經有建議的回 400。</summary>
+    /// <summary>
+    /// 重新請視覺模型初判（上次失敗、當時沒設定金鑰、或處理中超過一分鐘）。
+    /// 已經有建議的回 400；別人正在初判的回 409；影像檔不見了回 404。
+    /// </summary>
     [HttpPost("api/images/{id:long}/assessment")]
     [Authorize(Roles = nameof(UserRole.Qa))]
     [ProducesResponseType<DefectImageDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<DefectImageDto>> Reassess(long id, CancellationToken ct)
     {
         var image = await db.DefectImages.FindAsync([id], ct);
@@ -108,8 +112,22 @@ public class DefectImagesController(AoiDbContext db, DefectImageService images, 
 
     private IQueryable<DefectImageDto> Project(IQueryable<DefectImage> query) =>
         query.Select(i => new DefectImageDto(
-            i.Id, i.ResultId, i.ContentType, i.SizeBytes, i.Sha256, i.UploadedBy,
-            db.Users.Where(u => u.Username == i.UploadedBy).Select(u => u.DisplayName).FirstOrDefault(),
-            i.UploadedAtUtc,
-            new AiSuggestionDto(i.AiStatus, i.AiVerdict, i.AiDefectType, i.AiConfidence, i.AiReason, i.AiModel, i.AiError, i.AiAssessedAtUtc)));
+            Id: i.Id,
+            ResultId: i.ResultId,
+            ContentType: i.ContentType,
+            SizeBytes: i.SizeBytes,
+            Sha256: i.Sha256,
+            UploadedBy: i.UploadedBy,
+            UploadedByName: db.Users.Where(u => u.Username == i.UploadedBy).Select(u => u.DisplayName).FirstOrDefault(),
+            UploadedAtUtc: i.UploadedAtUtc,
+            Ai: new AiSuggestionDto(
+                Status: i.AiStatus,
+                Verdict: i.AiVerdict,
+                DefectType: i.AiDefectType,
+                Confidence: i.AiConfidence,
+                Reason: i.AiReason,
+                Model: i.AiModel,
+                Error: i.AiError,
+                AssessedAtUtc: i.AiAssessedAtUtc,
+                RequestedAtUtc: i.AiRequestedAtUtc)));
 }

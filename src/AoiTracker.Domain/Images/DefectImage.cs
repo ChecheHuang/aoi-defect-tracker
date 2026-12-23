@@ -4,7 +4,7 @@ public enum AiAssessmentStatus
 {
     /// <summary>沒有設定視覺模型的金鑰：影像照樣能存、能看，只是沒有建議。</summary>
     NotConfigured,
-    /// <summary>已送出、還沒拿到結果（或處理到一半程序中斷）。</summary>
+    /// <summary>已送出、還沒拿到結果；超過 <see cref="DefectImage.StaleAfter"/> 還沒結果，視為處理到一半中斷，可以重試。</summary>
     Pending,
     Succeeded,
     Failed,
@@ -35,8 +35,19 @@ public class DefectImage
     public string? AiModel { get; private set; }
     public string? AiError { get; private set; }
     public DateTime? AiAssessedAtUtc { get; private set; }
+    /// <summary>
+    /// 這一次初判開始的時間。跟 AiStatus 一起當併發權杖：開始初判與寫回結果都帶著它當條件，
+    /// 兩個人同時按「重新初判」只有一個搶得到；搶輸的、或已經被別人接手的那次，結果寫不回去，不會互蓋。
+    /// </summary>
+    public DateTime? AiRequestedAtUtc { get; private set; }
 
     public const int MaxErrorLength = 500;
+
+    /// <summary>
+    /// 處理中超過這麼久還沒結果，就當成中斷（例如程序在等模型時重啟），允許重新初判。
+    /// 是視覺模型逾時（30 秒）的兩倍：正常的呼叫一定在這之前結束。
+    /// </summary>
+    public static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(60);
 
     /// <summary>只有 AOI 判 NG 的面板才需要瑕疵影像。</summary>
     public static DefectImage Create(InspectionResult result, ImageFile file, string storageKey, string uploadedBy, DateTime uploadedAtUtc)
@@ -55,7 +66,9 @@ public class DefectImage
             Sha256 = file.Sha256,
             UploadedBy = uploadedBy.Trim(),
             UploadedAtUtc = uploadedAtUtc,
+            // 建立時就是「上傳的人正在初判」
             AiStatus = AiAssessmentStatus.Pending,
+            AiRequestedAtUtc = uploadedAtUtc,
         };
     }
 
@@ -66,12 +79,27 @@ public class DefectImage
     public static string StorageKeyFor(Guid id, DateTime uploadedAtUtc, string extension) =>
         $"{uploadedAtUtc:yyyy}/{uploadedAtUtc:MM}/{id:N}{extension}";
 
-    /// <summary>已經拿到建議的不再重跑：同一張圖的建議固定下來，之後統計一致率才有意義。</summary>
-    public bool CanReassess => AiStatus != AiAssessmentStatus.Succeeded;
+    /// <summary>
+    /// 開始重新初判：上次失敗、當時沒設定金鑰、或處理中卡太久才可以。
+    /// 已經拿到建議的不再重跑：同一張圖的建議固定下來，之後統計一致率才有意義。
+    /// </summary>
+    /// <exception cref="DomainException">已經有建議。</exception>
+    /// <exception cref="AssessmentInProgressException">別人正在初判（還沒逾時）。</exception>
+    public void BeginReassessment(DateTime nowUtc)
+    {
+        if (AiStatus == AiAssessmentStatus.Succeeded)
+            throw new DomainException("這張影像已經有 AI 建議，不再重新分析");
+        if (AiStatus == AiAssessmentStatus.Pending && AiRequestedAtUtc > nowUtc - StaleAfter)
+            throw new AssessmentInProgressException();
+
+        AiStatus = AiAssessmentStatus.Pending;
+        AiRequestedAtUtc = nowUtc;
+        AiError = null;
+    }
 
     public void RecordSuggestion(AiSuggestion suggestion, string model, DateTime assessedAtUtc)
     {
-        EnsureReassessable();
+        EnsurePending();
         AiStatus = AiAssessmentStatus.Succeeded;
         AiVerdict = suggestion.Verdict;
         AiDefectType = suggestion.DefectType;
@@ -84,7 +112,7 @@ public class DefectImage
 
     public void RecordFailure(string error, DateTime assessedAtUtc)
     {
-        EnsureReassessable();
+        EnsurePending();
         AiStatus = AiAssessmentStatus.Failed;
         AiError = error.Length > MaxErrorLength ? error[..MaxErrorLength] : error;
         AiAssessedAtUtc = assessedAtUtc;
@@ -92,13 +120,18 @@ public class DefectImage
 
     public void RecordNotConfigured()
     {
-        EnsureReassessable();
+        EnsurePending();
         AiStatus = AiAssessmentStatus.NotConfigured;
         AiError = null;
     }
 
-    private void EnsureReassessable()
+    // 結果只能寫回「正在進行的那一次」；不是的話是呼叫順序寫錯，不是使用者的錯
+    private void EnsurePending()
     {
-        if (!CanReassess) throw new DomainException("這張影像已經有 AI 建議，不再重新分析");
+        if (AiStatus != AiAssessmentStatus.Pending)
+            throw new InvalidOperationException($"影像 {Id} 不在初判中（目前是 {AiStatus}），不能寫入結果");
     }
 }
+
+/// <summary>同一張影像正在初判中，不能同時再開始一次。</summary>
+public sealed class AssessmentInProgressException() : Exception("這張影像正在初判中，請稍後再試");

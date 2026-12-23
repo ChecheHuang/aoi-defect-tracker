@@ -53,10 +53,10 @@ public class AiAgreementTests
     private static readonly DateTime T0 = new(2026, 12, 23, 0, 0, 0, DateTimeKind.Utc);
 
     private static AiReviewPair Pair(long resultId, ReviewStatus ai, ReviewStatus human, int minutes = 0, long imageId = 1) =>
-        new(ResultId: resultId, ImageId: imageId, SuggestedAtUtc: T0.AddMinutes(minutes), AiVerdict: ai, HumanStatus: human);
+        new(ResultId: resultId, ImageId: imageId, UploadedAtUtc: T0.AddMinutes(minutes), AiVerdict: ai, HumanStatus: human);
 
     [Fact]
-    public void 以面板為單位_同一片多張影像取最後一個建議()
+    public void 以面板為單位_同一片多張影像取最後上傳的那張()
     {
         var summary = AiAgreement.Summarize([
             Pair(resultId: 1, ai: ReviewStatus.ConfirmedDefect, human: ReviewStatus.FalseCall, minutes: 0),
@@ -67,6 +67,18 @@ public class AiAgreementTests
         ]);
 
         Assert.Equal(new AiAgreementSummary(Compared: 4, Agreed: 2, AgreementRate: 0.5, AiDefectHumanFalseCall: 1, AiFalseCallHumanDefect: 1), summary);
+    }
+
+    [Fact]
+    public void 舊圖比較晚才重新初判成功_仍以上傳較晚的那張為準()
+    {
+        // 第 1 張先上傳、初判失敗，第 2 張後上傳就成功；之後第 1 張重新初判成功。比的是第 2 張
+        var older = Pair(resultId: 1, ai: ReviewStatus.ConfirmedDefect, human: ReviewStatus.FalseCall, minutes: 0, imageId: 1);
+        var newer = Pair(resultId: 1, ai: ReviewStatus.FalseCall, human: ReviewStatus.FalseCall, minutes: 5, imageId: 2);
+
+        var summary = AiAgreement.Summarize([newer, older]);
+
+        Assert.Equal((1, 1), (summary.Compared, summary.Agreed));
     }
 
     [Fact]

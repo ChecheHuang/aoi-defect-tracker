@@ -34,7 +34,7 @@ public class ReportsController(AoiDbContext db) : ControllerBase
 
     /// <summary>
     /// AI 初判與人的複判結果一致的比例。範圍內已複判、且至少有一張影像拿到 AI 建議的面板才算；
-    /// 同一片有多張影像時用最後一個建議。比的是面板目前的複判結果（改判過就用改判後的）。
+    /// 同一片有多張影像時，用最後上傳、且有建議的那張。比的是面板目前的複判結果（改判過就用改判後的）。
     /// </summary>
     [HttpGet("ai-agreement")]
     public async Task<AiAgreementSummary> AiAgreementRate([FromQuery] DateOnly from, [FromQuery] DateOnly to, CancellationToken ct = default)
@@ -45,12 +45,12 @@ public class ReportsController(AoiDbContext db) : ControllerBase
             .Join(db.Results, i => i.ResultId, r => r.Id, (i, r) => new { Image = i, Result = r })
             .Where(x => x.Result.InspectedAtUtc >= start && x.Result.InspectedAtUtc < end
                         && (x.Result.ReviewStatus == ReviewStatus.ConfirmedDefect || x.Result.ReviewStatus == ReviewStatus.FalseCall))
-            .Select(x => new { x.Result.Id, ImageId = x.Image.Id, x.Image.AiAssessedAtUtc, x.Image.AiVerdict, x.Result.ReviewStatus })
+            .Select(x => new { x.Result.Id, ImageId = x.Image.Id, x.Image.UploadedAtUtc, x.Image.AiVerdict, x.Result.ReviewStatus })
             .ToListAsync(ct);
 
         return AiAgreement.Summarize(rows
             .Select(r => new AiReviewPair(
-                ResultId: r.Id, ImageId: r.ImageId, SuggestedAtUtc: r.AiAssessedAtUtc!.Value,
+                ResultId: r.Id, ImageId: r.ImageId, UploadedAtUtc: r.UploadedAtUtc,
                 AiVerdict: r.AiVerdict!.Value, HumanStatus: r.ReviewStatus))
             .ToList());
     }

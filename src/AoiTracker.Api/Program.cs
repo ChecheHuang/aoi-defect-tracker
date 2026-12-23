@@ -3,6 +3,7 @@ using AoiTracker.Api.Auth;
 using AoiTracker.Api.Images;
 using AoiTracker.Api.Imports;
 using AoiTracker.Domain;
+using AoiTracker.Domain.Images;
 using AoiTracker.Infrastructure;
 using AoiTracker.Infrastructure.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -30,7 +31,10 @@ builder.Services.AddSingleton(TimeProvider.System);
 var imageRoot = builder.Configuration["Images:RootPath"] ?? Path.Combine(builder.Environment.ContentRootPath, "data", "images");
 builder.Services.AddSingleton<IImageStore>(new FileSystemImageStore(imageRoot));
 // Gemini:ApiKey 沒設定也能啟動，只是上傳的影像不會有 AI 建議
-builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.Section));
+builder.Services.AddOptions<GeminiOptions>()
+    .Bind(builder.Configuration.GetSection(GeminiOptions.Section))
+    .Validate(o => o.HasValidEndpoint, "Gemini:Endpoint 必須是 http 或 https 開頭的完整網址")
+    .ValidateOnStart();
 builder.Services.AddHttpClient<GeminiImageAssessor>(client => client.Timeout = GeminiImageAssessor.Timeout);
 builder.Services.AddScoped<DefectImageService>();
 
@@ -74,7 +78,8 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
 
 var app = builder.Build();
 
-// DomainException 是使用者輸入違反規則，回 400；同一片被別人搶先複判、同一批資料被別人搶先匯入回 409；其他回 500
+// DomainException 是使用者輸入違反規則，回 400；同一片被別人搶先複判、同一批資料被別人搶先匯入、
+// 同一張影像正在初判中回 409；影像有紀錄但檔案不見了回 404；其他回 500
 app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 {
     var error = context.Features.Get<IExceptionHandlerFeature>()?.Error;
@@ -84,6 +89,8 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
         // 兩種情況是同一件事：送出時看到的狀態過期了（StaleReview），或讀出來到寫回去之間被改掉（併發權杖）
         StaleReviewException or DbUpdateConcurrencyException => (StatusCodes.Status409Conflict, new StaleReviewException().Message),
         ImportConflictException => (StatusCodes.Status409Conflict, error.Message),
+        AssessmentInProgressException => (StatusCodes.Status409Conflict, error.Message),
+        ImageFileMissingException => (StatusCodes.Status404NotFound, error.Message),
         _ => (StatusCodes.Status500InternalServerError, "伺服器發生未預期的錯誤"),
     };
     context.Response.StatusCode = status;

@@ -69,7 +69,8 @@
 | UploadedBy／UploadedAt | string／DateTime | 上傳者帳號與時間（UTC） |
 | AiStatus | enum | `NotConfigured`／`Pending`／`Succeeded`／`Failed` |
 | AiVerdict、AiDefectType、AiConfidence、AiReason | | AI 建議：真不良或誤判、疑似缺陷類型、信心（0～1）、理由；只是建議，不改 ReviewStatus |
-| AiModel、AiError、AiAssessedAt | | 用的模型、失敗原因、初判時間 |
+| AiModel、AiError、AiAssessedAt | | 用的模型、失敗原因（概括，細節在 log）、初判完成時間 |
+| AiRequestedAt | DateTime? | 這一次初判開始的時間；與 AiStatus 一起當併發權杖，處理中超過 60 秒可重試 |
 
 影像檔本身放在檔案儲存（Docker volume），不進資料庫。
 
@@ -107,7 +108,7 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 | F6 | 缺陷分佈 | `GET /api/reports/defects?from&to&machine` |
 | F7 | 匯出 Excel | `GET /api/reports/yield.xlsx?from&to` → 三個工作表：良率-依日、良率-依機台、缺陷分佈 |
 | F8 | 機台清單 | `GET /api/machines` |
-| F9 | 瑕疵影像 | `POST/GET /api/results/{id}/images`、`GET /api/images/{id}/content`、`POST /api/images/{id}/assessment`（重新初判）；限 NG 面板，PNG／JPEG，上限 5 MB；上傳限品管人員 |
+| F9 | 瑕疵影像 | `POST/GET /api/results/{id}/images`、`GET /api/images/{id}/content`、`POST /api/images/{id}/assessment`（重新初判）；限 NG 面板，PNG／JPEG，上限 5 MB、單邊 10,000 像素、總像素 5,000 萬；上傳限品管人員；別人正在初判時重新初判回 409 |
 | F10 | AI 一致率 | `GET /api/reports/ai-agreement?from&to` |
 
 所有 API 由 Swagger（OpenAPI）文件呈現。錯誤統一回傳 RFC 7807 Problem Details。

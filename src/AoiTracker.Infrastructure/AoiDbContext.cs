@@ -93,7 +93,10 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             e.Property(i => i.Sha256).HasMaxLength(64);
             e.Property(i => i.UploadedBy).HasMaxLength(50);
             e.Property(i => i.UploadedAtUtc).HasConversion(UtcConverter);
-            e.Property(i => i.AiStatus).HasConversion<string>().HasMaxLength(20);
+            // 併發控制：開始初判與寫回結果的 UPDATE 都帶上 WHERE "AiStatus" = … AND "AiRequestedAtUtc" = 讀出來時的值。
+            // 兩個人同時按「重新初判」只有一個寫得進去；已經被別人接手的那次，結果也寫不回去
+            e.Property(i => i.AiStatus).HasConversion<string>().HasMaxLength(20).IsConcurrencyToken();
+            e.Property(i => i.AiRequestedAtUtc).HasConversion(NullableUtcConverter).IsConcurrencyToken();
             e.Property(i => i.AiVerdict).HasConversion<string>().HasMaxLength(20);
             e.Property(i => i.AiDefectType).HasConversion<string>().HasMaxLength(20);
             e.Property(i => i.AiReason).HasMaxLength(AiSuggestion.MaxReasonLength);

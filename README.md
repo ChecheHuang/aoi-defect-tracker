@@ -70,9 +70,9 @@ Oracle 的 `IN` 最多只能放 1000 個值，所以查重複資料時要分批�
 
 複判歷史另外存一張只增不改的表，結果那一列仍然只留「目前」的狀態：查詢與報表不必每次去算歷史，歷史表只在追查時讀。狀態更新與歷史新增在同一次 `SaveChanges`，也就是同一個交易，不會只成功一半。
 
-瑕疵影像檔放在 Docker volume，資料庫只存中繼資料（儲存鍵、大小、SHA-256、內容類型、上傳者、時間）。儲存只透過 `IImageStore` 介面，之後換成 S3 或 Azure Blob 只要換實作。格式看檔案開頭的簽章、不看檔名或瀏覽器給的 Content-Type；檔名由系統產生（年/月/隨機 GUID），完全不用上傳時的檔名，存檔前再檢查路徑一定落在根目錄底下。影像要登入才能看，回應帶 `X-Content-Type-Options: nosniff` 與 `Content-Security-Policy: sandbox`，就算有人塞了偽裝成圖片的網頁也不會被執行。
+瑕疵影像檔放在 Docker volume，資料庫只存中繼資料（儲存鍵、大小、SHA-256、內容類型、上傳者、時間）。儲存只透過 `IImageStore` 介面，之後換成 S3 或 Azure Blob 只要換實作。格式看檔案開頭的簽章、不看檔名或瀏覽器給的 Content-Type，長寬也從檔頭讀出來檢查上限（擋解壓縮後幾億像素的圖）；檔名由系統產生（年/月/隨機 GUID），完全不用上傳時的檔名，存檔前再檢查路徑一定落在根目錄底下。影像要登入才能看，回應帶 `X-Content-Type-Options: nosniff` 與 `Content-Security-Policy: sandbox`，就算有人塞了偽裝成圖片的網頁也不會被執行。
 
-Gemini 直接用 HTTP 呼叫 REST API，沒有另外裝 SDK，回應指定成 JSON schema，缺陷類型只能是系統既有的五種。模型的回應當成外部輸入處理：Domain 驗證格式，不合格就把這次初判記成失敗，不會變成 500，也不會讓上傳失敗。已經拿到建議的影像不再重跑，同一張圖的建議固定下來，一致率才有意義。
+Gemini 直接用 HTTP 呼叫 REST API，沒有另外裝 SDK，回應指定成 JSON schema，缺陷類型只能是系統既有的五種。模型的回應當成外部輸入處理：Domain 驗證格式，不合格就把這次初判記成失敗，不會讓上傳失敗；畫面只顯示概括的失敗原因，服務端的錯誤原文只寫 log。已經拿到建議的影像不再重跑，同一張圖的建議固定下來，一致率才有意義。「重新初判」先把狀態搶成處理中再呼叫模型（狀態與開始時間是 EF Core 的併發權杖），上傳還在等模型時別人按重試、或兩個人同時按，只有一個搶得到，其他回 409。
 
 授權預設全部要登入（fallback policy），要公開的端點才個別標記；新增端點時忘了標，結果是「要登入」而不是「變成公開」。
 
@@ -171,7 +171,7 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 | POST | `/api/results/{id}/images` | 上傳瑕疵影像（PNG／JPEG，上限 5 MB）並請 AI 初判；限品管人員；只限 NG 面板 |
 | GET | `/api/results/{id}/images` | 這一片的瑕疵影像與 AI 初判 |
 | GET | `/api/images/{id}/content` | 影像檔本身 |
-| POST | `/api/images/{id}/assessment` | 重新請 AI 初判（上次失敗或當時沒設定金鑰）；限品管人員 |
+| POST | `/api/images/{id}/assessment` | 重新請 AI 初判（上次失敗、當時沒設定金鑰、或處理中超過一分鐘）；限品管人員；別人正在初判回 409 |
 | GET | `/api/reports/ai-agreement` | AI 建議與人工複判的一致率 |
 | GET | `/api/machines` | 機台清單 |
 | GET | `/healthz/live`、`/healthz/ready` | 健康檢查（ready 會確認資料庫），不用登入 |

@@ -100,15 +100,20 @@ th { background: #f9fafb; color: var(--muted); font-weight: 600; font-size: 12px
 .images-head { display: flex; justify-content: space-between; align-items: center; }
 .upload { position: relative; overflow: hidden; }
 .upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+/* 真正的 input 是透明的，鍵盤移到它上面時要在外框畫出焦點 */
+.upload:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
 .viewer { margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .viewer img { width: 100%; max-height: 260px; object-fit: contain; background: #0f172a; border-radius: 6px; }
 .viewer figcaption { font-size: 12px; }
 .thumbs { display: flex; gap: 6px; list-style: none; padding: 0; margin: 0; flex-wrap: wrap; }
 .thumbs button { padding: 0; width: 72px; height: 54px; overflow: hidden; }
-.thumbs button.active { outline: 2px solid var(--primary); }
+.thumbs button.active, .thumbs button[aria-pressed='true'] { outline: 2px solid var(--primary); }
+.thumbs button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .thumbs img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .ai { padding: 8px 12px; border-radius: 6px; background: #eef2f7; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
 .ai p { flex-basis: 100%; margin: 0; }
 .ai.Failed { background: #fee2e2; }
 .ai button { margin-top: 4px; }
+/* 空的時候不佔高度，但不能 display: none：那會把它移出無障礙樹，之後換上的文字就不會被念出來 */
+[role=status]:empty { margin: 0; }
 .ai-hint { margin: 0; padding: 8px 12px; border-left: 3px solid var(--primary); background: #eff6ff; }

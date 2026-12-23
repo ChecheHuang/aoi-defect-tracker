@@ -114,7 +114,12 @@ namespace AoiTracker.Migrations.Oracle
                         .HasMaxLength(500)
                         .HasColumnType("NVARCHAR2(500)");
 
+                    b.Property<DateTime?>("AiRequestedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("TIMESTAMP(7)");
+
                     b.Property<string>("AiStatus")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("NVARCHAR2(20)");

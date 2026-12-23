@@ -57,6 +57,8 @@ export interface AiSuggestion {
   model: string | null
   error: string | null
   assessedAtUtc: string | null
+  // 這一次初判開始的時間；處理中太久就當成中斷，可以重試
+  requestedAtUtc: string | null
 }
 
 export interface DefectImage {

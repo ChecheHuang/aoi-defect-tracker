@@ -16,6 +16,12 @@ public sealed class FakeGeminiHandler : HttpMessageHandler
 
     public Func<HttpResponseMessage> Respond { get; set; } = () => Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.9);
 
+    /// <summary>設定之後，請求進來會先停住，等測試呼叫 SetResult 才回應；用來製造「上傳還在等模型」的時間窗。</summary>
+    public TaskCompletionSource? Hold { get; set; }
+
+    /// <summary>有請求停在 <see cref="Hold"/> 時完成。</summary>
+    public TaskCompletionSource Arrived { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public IReadOnlyList<ReceivedRequest> Received
     {
         get { lock (_received) return [.. _received]; }
@@ -30,6 +36,14 @@ public sealed class FakeGeminiHandler : HttpMessageHandler
         candidates = new[] { new { content = new { parts = new[] { new { text = answerText } }, role = "model" }, finishReason = "STOP" } },
     }));
 
+    /// <summary>每個測試開始時呼叫，清掉上一個測試留下的等待設定。</summary>
+    public void Reset(Func<HttpResponseMessage> respond)
+    {
+        Respond = respond;
+        Hold = null;
+        Arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     public static HttpResponseMessage Json(HttpStatusCode status, string json) =>
         new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
@@ -38,6 +52,11 @@ public sealed class FakeGeminiHandler : HttpMessageHandler
         var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
         var apiKey = request.Headers.TryGetValues("x-goog-api-key", out var values) ? values.Single() : null;
         lock (_received) _received.Add(new ReceivedRequest(request.RequestUri!, apiKey, body));
+        if (Hold is { } hold)
+        {
+            Arrived.TrySetResult();
+            await hold.Task;
+        }
         return Respond();
     }
 

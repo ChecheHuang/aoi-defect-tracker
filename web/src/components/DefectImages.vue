@@ -7,22 +7,37 @@ const props = defineProps<{ resultId: number; canUpload: boolean }>()
 // 讓複判畫面在按鈕旁邊對照最新的建議
 const emit = defineEmits<{ suggestion: [AiSuggestion | null] }>()
 
+// 跟後端 DefectImage.StaleAfter 相同：處理中超過這麼久才當成中斷、讓人重試
+const STALE_PENDING_MS = 60_000
+
 const images = ref<DefectImage[]>([])
 const urls = ref<Record<number, string>>({})
 const selectedId = ref<number | null>(null)
 const busy = ref('')
 const error = ref('')
+// 視窗關掉（元件卸載）之後才抓回來的圖，要馬上釋放，不然 blob URL 會一直佔記憶體
+let isUnmounted = false
 
-// 跟後端一致：取最後一張有建議的影像
+// 跟後端算一致率的規則相同：images 依上傳時間由舊到新，取最後上傳、且有建議的那張
 const latestSuggestion = computed(() => images.value.filter((i) => i.ai.status === 'Succeeded').at(-1)?.ai ?? null)
 const selected = computed(() => images.value.find((i) => i.id === selectedId.value) ?? null)
 
 const describe = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback)
 
+// 失敗、沒設定金鑰可以重試；處理中要等它卡太久才可以，不然會跟正在進行的那次搶
+const canRetry = (image: DefectImage) =>
+  image.ai.status === 'Failed' ||
+  image.ai.status === 'NotConfigured' ||
+  (image.ai.status === 'Pending' && (!image.ai.requestedAtUtc || Date.now() - Date.parse(image.ai.requestedAtUtc) > STALE_PENDING_MS))
+
 async function loadUrl(id: number) {
   // 先等到 URL 再展開：寫成 { ...urls.value, [id]: await ... } 的話，展開發生在 await 之前，
   // 幾張圖平行載入時後完成的會蓋掉先完成的
   const url = await fetchImageUrl(id)
+  if (isUnmounted) {
+    URL.revokeObjectURL(url)
+    return
+  }
   urls.value = { ...urls.value, [id]: url }
 }
 
@@ -43,7 +58,10 @@ async function upload(event: Event) {
     const image = await uploadImage({ resultId: props.resultId, file })
     replaceImage(image)
     selectedId.value = image.id
-    await loadUrl(image.id)
+    // 上傳已經成功了；只是圖抓不回來的話，訊息要分開，不然使用者會以為要重傳（重傳會被當成重複）
+    await loadUrl(image.id).catch((e) => {
+      error.value = describe(e, '影像已上傳，但顯示失敗，請重新開啟視窗')
+    })
   } catch (e) {
     error.value = describe(e, '上傳失敗')
   } finally {
@@ -66,16 +84,22 @@ async function retry(image: DefectImage) {
 onMounted(async () => {
   try {
     images.value = await getImages(props.resultId)
-    emit('suggestion', latestSuggestion.value)
-    selectedId.value = images.value.at(-1)?.id ?? null
-    await Promise.all(images.value.map((i) => loadUrl(i.id)))
   } catch (e) {
     error.value = describe(e, '讀取影像失敗')
+    return
   }
+  emit('suggestion', latestSuggestion.value)
+  selectedId.value = images.value.at(-1)?.id ?? null
+  // 一張抓不到（例如檔案不見了）不影響其他張
+  const results = await Promise.allSettled(images.value.map((i) => loadUrl(i.id)))
+  const failed = results.filter((r) => r.status === 'rejected').length
+  if (failed) error.value = `有 ${failed} 張影像無法顯示`
 })
 
-// blob URL 不釋放會一直佔記憶體
-onUnmounted(() => Object.values(urls.value).forEach((url) => URL.revokeObjectURL(url)))
+onUnmounted(() => {
+  isUnmounted = true
+  Object.values(urls.value).forEach((url) => URL.revokeObjectURL(url))
+})
 </script>
 
 <template>
@@ -104,19 +128,23 @@ onUnmounted(() => Object.values(urls.value).forEach((url) => URL.revokeObjectURL
           <b>{{ AI_STATUS_LABELS[selected.ai.status] }}</b>
           <p v-if="selected.ai.error">{{ selected.ai.error }}</p>
         </template>
-        <button v-if="canUpload && selected.ai.status !== 'Succeeded'" type="button" :disabled="!!busy" @click="retry(selected)">重新初判</button>
+        <button v-if="canUpload && canRetry(selected)" type="button" :disabled="!!busy" @click="retry(selected)">重新初判</button>
       </div>
     </figure>
 
     <ul v-if="images.length > 1" class="thumbs">
       <li v-for="i in images" :key="i.id">
-        <button type="button" :class="{ active: i.id === selectedId }" :aria-label="`檢視影像 ${i.id}`" @click="selectedId = i.id">
+        <button
+          type="button" :class="{ active: i.id === selectedId }" :aria-pressed="i.id === selectedId"
+          :aria-label="`檢視影像 ${i.id}`" @click="selectedId = i.id"
+        >
           <img v-if="urls[i.id]" :src="urls[i.id]" alt="" />
         </button>
       </li>
     </ul>
 
-    <p v-if="busy" class="muted" role="status">{{ busy }}</p>
+    <!-- 常駐、只換文字：螢幕閱讀器才會念出狀態的變化 -->
+    <p class="muted" role="status">{{ busy }}</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </div>
 </template>
