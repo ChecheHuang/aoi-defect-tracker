@@ -44,9 +44,9 @@ flowchart LR
 
 示範帳號的密碼是 `demo-帳號`（例如 `demo-qa`），寫在 migration 的種子資料裡，是公開的；真的要用之前要換掉。複判人員一律取登入身分，不能自己填名字。
 
-| 匯入 | 複判 |
-|---|---|
-| ![匯入](docs/images/import.png) | ![複判](docs/images/results.png) |
+| 登入 | 匯入（有問題的列會列出原因） | 改判（要填理由，歷史留在上方） |
+|---|---|---|
+| ![登入](docs/images/login.png) | ![匯入](docs/images/import.png) | ![改判](docs/images/results.png) |
 
 ## 實作上的幾個決定
 
