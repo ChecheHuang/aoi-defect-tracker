@@ -11,15 +11,19 @@ using Microsoft.Net.Http.Headers;
 namespace AoiTracker.Api.Controllers;
 
 [ApiController]
-public class DefectImagesController(AoiDbContext db, DefectImageService images, IImageStore store, ILogger<DefectImagesController> logger) : ControllerBase
+public class DefectImagesController(
+    AoiDbContext db, DefectImageService images, IImageStore store, TimeProvider clock, ILogger<DefectImagesController> logger) : ControllerBase
 {
     // 跟 CSV 上傳一樣，multipart 的分隔線與標頭會比檔案本身多一點
     private const long MultipartOverheadBytes = 64 * 1024;
 
-    /// <summary>AI 初判。Status 不是 Succeeded 時，Verdict 等欄位都是 null；RequestedAtUtc 是這一次初判開始的時間。</summary>
+    /// <summary>
+    /// AI 初判。Status 不是 Succeeded 時，Verdict 等欄位都是 null；RequestedAtUtc 是這一次初判開始的時間。
+    /// CanReassess 是查詢當下（伺服器時間）能不能重新初判，前端照它決定要不要顯示按鈕。
+    /// </summary>
     public sealed record AiSuggestionDto(
         AiAssessmentStatus Status, ReviewStatus? Verdict, DefectType? DefectType, double? Confidence,
-        string? Reason, string? Model, string? Error, DateTime? AssessedAtUtc, DateTime? RequestedAtUtc);
+        string? Reason, string? Model, string? Error, DateTime? AssessedAtUtc, DateTime? RequestedAtUtc, bool CanReassess);
 
     public sealed record DefectImageDto(
         long Id, long ResultId, string ContentType, long SizeBytes, string Sha256,
@@ -110,8 +114,11 @@ public class DefectImagesController(AoiDbContext db, DefectImageService images, 
         return await Project(db.DefectImages.Where(i => i.Id == id)).SingleAsync(ct);
     }
 
-    private IQueryable<DefectImageDto> Project(IQueryable<DefectImage> query) =>
-        query.Select(i => new DefectImageDto(
+    // 最外層的投影裡可以呼叫 C# 方法（EF Core 在用戶端算），CanReassess 就用 Domain 的同一條規則
+    private IQueryable<DefectImageDto> Project(IQueryable<DefectImage> query)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        return query.Select(i => new DefectImageDto(
             Id: i.Id,
             ResultId: i.ResultId,
             ContentType: i.ContentType,
@@ -129,5 +136,7 @@ public class DefectImagesController(AoiDbContext db, DefectImageService images, 
                 Model: i.AiModel,
                 Error: i.AiError,
                 AssessedAtUtc: i.AiAssessedAtUtc,
-                RequestedAtUtc: i.AiRequestedAtUtc)));
+                RequestedAtUtc: i.AiRequestedAtUtc,
+                CanReassess: DefectImage.CanReassessAt(status: i.AiStatus, requestedAtUtc: i.AiRequestedAtUtc, nowUtc: now))));
+    }
 }

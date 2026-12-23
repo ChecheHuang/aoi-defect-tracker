@@ -1,5 +1,6 @@
 -- 列出 API 對 INSPECTION_RESULTS 下過的查詢：每次執行平均的時間與邏輯讀取，以及最後一次執行的實際計畫（含實際列數與 buffers）。
--- 用 system 連進 FREEPDB1 執行（要讀 V$SQL）。量測前先跑 reset-oracle.sql 清掉舊的 cursor 與開啟 statistics_level=ALL。
+-- 用 system 連進 FREEPDB1 執行（要讀 V$SQL）。打 API 之前先跑 reset-oracle-allstats.sql（statistics_level=ALL），
+-- 實際列數與 buffers 才有值；這一輪的時間不採用。
 SET LINESIZE 250
 SET PAGESIZE 0
 SET LONG 100000

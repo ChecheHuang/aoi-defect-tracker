@@ -24,7 +24,7 @@ AOI 機台每檢測完一批面板輸出一份 CSV。品保人員要把它匯入
 | `AoiTracker.Migrations.*` | 各 provider 的 migration | — |
 | `AoiTracker.Api` | Controller、匯入與影像上傳編排、Gemini 呼叫、報表查詢、Excel | HTTP＋資料庫＋外部 API |
 
-好處是規則類的測試（58 個）不用資料庫也不用 mock；需要真資料庫的行為（57 個整合測試）用 Testcontainers 起真的資料庫，SQL Server 與 Oracle 各跑一次。
+好處是規則類的測試（63 個）不用資料庫也不用 mock；需要真資料庫的行為（60 個整合測試）用 Testcontainers 起真的資料庫，SQL Server 與 Oracle 各跑一次。
 
 ## 主要設計決定
 
@@ -52,13 +52,13 @@ AOI 機台每檢測完一批面板輸出一份 CSV。品保人員要把它匯入
 | 上傳時同步等模型回應（`gemini-3.5-flash-lite`，實測約 2～3 秒，逾時 30 秒） | 品保上傳完立刻看得到建議，不用另外做佇列與輪詢 | 模型慢的時候請求就慢；量大要改成背景佇列。`gemini-3.5-flash` 實測一張要 50 秒以上，所以用 lite |
 | AI 只給建議，記在影像上，不動面板的複判狀態 | 判定責任在人；AI 判錯也不會悄悄改到良率 | 品保還是要每片自己按 |
 | 模型的回應當外部輸入處理：Domain 驗證，不合格就記成失敗；呼叫失敗也記成失敗並可重試。畫面只顯示概括的原因（逾時、HTTP 狀態碼、格式不對），服務端的錯誤原文只寫 log | 模型服務常會 503（實測遇過），不該讓上傳失敗或變成 500；錯誤原文可能帶著雲端專案的資訊，檢視者不需要看到 | 不會自動重試，要人按「重新初判」；查細節要看 log |
-| 已經有建議的影像不再重跑；重新初判先把狀態搶成「處理中」再呼叫模型，`AiStatus` 與 `AiRequestedAtUtc`（這次開始的時間）是併發權杖 | 同一張圖的建議固定下來，一致率統計才有意義。上傳後還在等模型時別人按重試、或兩人同時按，只有一個搶得到（其他回 409），結果也只有搶到的那次寫得回去，不會互蓋 | 處理中超過 60 秒（模型逾時的兩倍）才當成中斷、可以接手；程序在等模型時重啟的話，那張圖要等一分鐘才能重試。換模型後舊圖不會自動重評 |
+| 已經有建議的影像不再重跑；重新初判先把狀態搶成「處理中」再呼叫模型，`AiStatus` 與 `AiRequestedAtUtc`（這次開始的時間）是併發權杖 | 同一張圖的建議固定下來，一致率統計才有意義。上傳後還在等模型時別人按重試、或兩人同時按，只有一個搶得到（其他回 409），結果也只有搶到的那次寫得回去，不會互蓋。按鈕要不要顯示由後端用伺服器時間算好（`canReassess`），不受瀏覽器時鐘影響；畫面上有處理中的影像時每 10 秒重抓一次 | 處理中超過 60 秒（模型逾時的兩倍）才當成中斷、可以接手；程序在等模型時重啟的話，那張圖要等一分鐘才能重試。換模型後舊圖不會自動重評 |
 | 一致率以面板為單位，取最後上傳、且有建議的那張影像，對照面板目前的複判結果；複判畫面對照的也是同一張 | 一片面板最後只有一個人的判定；補拍的通常比較清楚。依上傳時間而不是初判時間：舊圖晚一點才重新初判成功，不代表它比較新 | 改判過的面板用改判後的結果比，看不出「AI 是否影響了第一次判斷」 |
 | 沒設定 `Gemini:ApiKey` 也能啟動；`Gemini:Endpoint` 設錯（不是 http／https 完整網址）則啟動失敗 | 金鑰是選用的，沒有金鑰時影像照樣能存、能看；網址設錯是部署錯誤，啟動時就擋下比每次上傳才失敗好查 | 狀態記成「沒設定」，之後補了金鑰要手動重新初判 |
 
 ## 驗證方式
 
-- `dotnet test`：Domain 58 個單元測試；API 專案 65 個（57 個整合測試＋8 個影像儲存的路徑檢查），共 123 個。Gemini 在整合測試裡換成假的 HTTP handler，不打真的 API。整合測試預設起 SQL Server，`AOI_TEST_DATABASE=Oracle` 改起 Oracle；同一套測試兩邊都要過，才敢說「兩種資料庫都支援」。
+- `dotnet test`：Domain 63 個單元測試；API 專案 68 個（60 個整合測試＋8 個影像儲存的路徑檢查），共 131 個。Gemini 在整合測試裡換成假的 HTTP handler，不打真的 API。整合測試預設起 SQL Server，`AOI_TEST_DATABASE=Oracle` 改起 Oracle；同一套測試兩邊都要過，才敢說「兩種資料庫都支援」。
 - 效能：Oracle 與 SQL Server 各灌 100 萬筆，量常用查詢在調整索引前後的時間與讀取量，見〈資料庫效能〉。
 - CI：build＋全部測試（兩種資料庫各一次）；另一個 job 用 SQL Server 服務容器套 migration，登入後匯入範例 CSV 並檢查報表內容。兩個都過才建置映像。
 - 瑕疵影像：在 Oracle 的 compose 上傳 `samples/images/` 的刮痕、異物、亮點與無缺陷四張圖，Gemini 分別回真不良（刮傷 0.99、異物 0.99、壞點 0.98）與疑似誤判（0.95），每張約 2 秒；其中一次 Gemini 回 503，畫面顯示失敗原因，按「重新初判」後成功。Mura 那張（亮度只高 14 灰階、邊界模糊）模型判成疑似誤判（0.95）：低對比的色不均是它看不出來的例子，也是一致率要統計的原因。
@@ -73,13 +73,13 @@ AOI 機台每檢測完一批面板輸出一份 CSV。品保人員要把它匯入
 | 項目 | 內容 |
 |---|---|
 | 資料量 | 100 萬筆檢測結果，60 天（每天約 16,667 片）、3 台機台；NG 53,296 片（5.3%），其中待複判 6,215 片（最後 7 天）。資料由列號算出來、不用亂數，Oracle 與 SQL Server 兩邊內容相同 |
-| 灌資料耗時 | Oracle 5 分 40 秒、SQL Server 43.5 秒（`INSERT ... SELECT`，資料表上已有索引） |
+| 灌資料耗時 | Oracle 3 分 35 秒～5 分 40 秒（量了兩次）、SQL Server 43.5 秒（`INSERT ... SELECT`，資料表上已有索引） |
 | 主機 | Intel Core i7-12700K（12 核 20 執行緒）、64 GB RAM、NVMe SSD，Windows 11 + Docker Desktop（WSL2，VM 分到 20 CPU、31 GB） |
 | 資料庫 | Oracle Database 23ai Free（`gvenzl/oracle-free:23-slim-faststart`，Free 版最多用 2 個 CPU 執行緒、2 GB 記憶體）；SQL Server 2022（`mssql/server:2022-latest`） |
-| 時間 | 從主機打真的 API（`scripts/perf/MeasureApi.cs`），每個情境暖機 2 次後量 21 次取中位數，單位毫秒。含 HTTP 與 JSON，是使用者感受到的時間 |
-| 讀取量 | Oracle 用 `DBMS_XPLAN.DISPLAY_CURSOR(..., 'ALLSTATS LAST')` 取最後一次執行的實際計畫與 buffers；SQL Server 用 `sys.dm_exec_query_stats` 的每次平均邏輯讀取。量的是 API 實際送出的 SQL，不是手寫的近似版本 |
+| 時間 | 從主機打真的 API（`scripts/perf/MeasureApi.cs`），每個情境暖機 2 次後量 21 次取中位數，單位毫秒。含 HTTP 與 JSON，是使用者感受到的時間。Oracle 計時時 `statistics_level` 是預設的 `TYPICAL` |
+| 讀取量 | Oracle 另外量一輪：`statistics_level = ALL` 之後用 `DBMS_XPLAN.DISPLAY_CURSOR(..., 'ALLSTATS LAST')` 取最後一次執行的實際計畫與 buffers，這一輪的時間不採用（逐列統計有額外開銷，全表掃描被拖慢得最多）。SQL Server 用 `sys.dm_exec_query_stats` 的每次平均邏輯讀取。量的是 API 實際送出的 SQL，不是手寫的近似版本 |
 
-這台機器同時跑著別的容器，時間會飄（同一組設定前後兩次可以差 20%～30%），所以索引「調整前→調整後→調整前→調整後」來回各量兩輪，表格裡兩個數字就是兩輪的中位數；讀取量不受機器忙不忙影響，是主要依據。Docker Desktop 的 VM 時鐘實測會前後跳好幾秒（Oracle alert log 有記錄），所以資料庫自己算的經過時間不採用，時間一律在主機上量。
+這台機器同時跑著別的容器，時間會飄，所以索引「調整前→調整後→調整前→調整後」來回各量兩輪，表格裡兩個數字就是兩輪的中位數；讀取量不受機器忙不忙影響，是主要依據。Docker Desktop 的 VM 時鐘實測會前後跳好幾秒（Oracle alert log 有記錄），所以資料庫自己算的經過時間不採用，時間一律在主機上量。
 
 ### 結果
 
@@ -89,13 +89,13 @@ AOI 機台每檢測完一批面板輸出一份 CSV。品保人員要把它匯入
 
 | 情境 | 調整前 (ms) | 調整後 (ms) | 讀取量（buffers） | 計畫的變化 |
 |---|---:|---:|---|---|
-| 良率報表 7 天（依日） | 83 / 101 | 66 / 61 | 30 天那次：10,790 → 3,980 | 全表掃描 → 只掃 `TimeRange` 索引，不回表 |
-| 良率報表 30 天（依日） | 296 / 295 | 266 / 263 | （同上） | 同上 |
-| 良率報表 7 天、單一機台 | 58 / 56 | 34 / 22 | 10,786 → 923 | 全表掃描 → 索引範圍掃描 |
-| 清單預設畫面（7 天 NG 待複判） | 23 / 32 | 14 / 5 | 筆數 2,584 → 41；分頁 2,590 → 59 | 索引＋回表＋整段排序 → 索引倒著讀，讀到 50 筆就停（`WINDOW NOSORT STOPKEY`） |
-| 清單：30 天 NG 色不均 | 91 / 80 | 88 / 73 | 筆數 10,784 → 7,987；分頁 10,790 → 10,790 | 筆數改掃索引；分頁仍是全表掃描 |
-| 清單：單日全部，第 1 頁 | 50 / 49 | 51 / 39 | 分頁 10,790 → 10,790 | 沒變，仍是全表掃描 |
-| 清單：單日全部，第 200 頁 | 57 / 54 | 53 / 47 | （同上） | 沒變 |
+| 良率報表 7 天（依日） | 52 / 55 | 37 / 37 | 30 天那次：10,888 → 3,980 | 全表掃描 → 只掃 `TimeRange` 索引，不回表 |
+| 良率報表 30 天（依日） | 137 / 143 | 148 / 145 | （同上） | 同上 |
+| 良率報表 7 天、單一機台 | 36 / 50 | 14 / 14 | 10,884 → 923 | 全表掃描 → 索引範圍掃描 |
+| 清單預設畫面（7 天 NG 待複判） | 11 / 12 | 3.2 / 3.0 | 筆數 1,981 → 41；分頁 1,987 → 59 | 索引＋回表＋整段排序 → 索引倒著讀，讀到 50 筆就停（`WINDOW NOSORT STOPKEY`） |
+| 清單：30 天 NG 色不均 | 65 / 65 | 66 / 63 | 筆數 10,882 → 7,987；分頁 10,888 → 10,888 | 筆數改掃索引；分頁仍是全表掃描 |
+| 清單：單日全部，第 1 頁 | 33 / 33 | 34 / 34 | 分頁 10,888 → 10,888 | 沒變，仍是全表掃描 |
+| 清單：單日全部，第 200 頁 | 39 / 47 | 40 / 44 | （同上） | 沒變 |
 
 **SQL Server**
 
@@ -109,6 +109,15 @@ AOI 機台每檢測完一批面板輸出一份 CSV。品保人員要把它匯入
 | 清單：單日全部，第 1 頁 | 27 / 25 | 9.8 / 4.0 | 分頁（第 1、200 頁平均）12,889 → 16,159 | 掃描＋排序 → 索引倒著讀＋回表（跳過的列也要回表，所以讀取量反而多，但不用排序） |
 | 清單：單日全部，第 200 頁 | 27 / 28 | 14 / 11 | （同上） | 同上 |
 
+**只改排序、或只換索引**（同樣兩輪，用來看兩個改動各自的效果）
+
+| 情境 | 資料庫 | 調整前 | 只改排序（舊索引） | 只換索引（舊排序） | 兩個都改 |
+|---|---|---:|---:|---:|---:|
+| 清單預設畫面 | Oracle | 11 / 12 | 10 / 12 | 12 / 11 | 3.2 / 3.0 |
+| 清單：單日全部，第 1 頁 | SQL Server | 27 / 25 | 7.8 / 7.2 | 24 / 19 | 9.8 / 4.0 |
+
+Oracle 的預設畫面要兩個一起改才有效：只換索引，排序的第二個鍵方向不一致，還是要整段排序；只改排序，舊索引裡沒有時間，也排不了。SQL Server 的非叢集索引本來就帶著叢集鍵（Id），所以單日清單光改排序就快了約 3 倍。
+
 **寫入成本**（`scripts/perf/WriteCost.cs`：在同結構的暫存表套兩種索引組合，各寫入 10 萬列，交替 5 輪取中位數；不動正式資料表）
 
 | 資料庫 | 調整前 (ms) | 調整後 (ms) | 被換掉的兩個索引合計大小（每 10 萬列） |
@@ -116,53 +125,76 @@ AOI 機台每檢測完一批面板輸出一份 CSV。品保人員要把它匯入
 | Oracle | 9,973 | 18,354 | 9.0 MB → 17.0 MB |
 | SQL Server | 1,567 | 1,413 | 8.9 MB → 14.1 MB |
 
+這是一次 `INSERT ... SELECT` 寫 10 萬列量的，只拿來比較兩種索引組合；API 匯入是 EF Core 分批送 INSERT，每批的往返與 EF 本身的開銷不在裡面，套到匯入時間上只是近似。
+
 ### 決定
 
 | 改了什麼 | 為什麼 |
 |---|---|
-| `IX_INSPECTION_RESULTS_TimeRange`（`InspectedAtUtc, Id, MachineId, AoiVerdict, DefectType, ReviewStatus`）取代只有 `InspectedAtUtc` 的索引 | 報表要的欄位都在索引裡，Oracle 從全表掃描變成只讀索引，讀取量少六到九成；開頭是時間，原本時間索引能做的它都能做 |
-| `IX_INSPECTION_RESULTS_ReviewQueue`（`ReviewStatus, AoiVerdict, InspectedAtUtc, Id`）取代只有 `ReviewStatus` 的索引 | 預設畫面的篩選與排序都在索引裡：筆數只數索引，分頁讀 50 筆就停。讀取量少了 97% 以上，時間 Oracle 快約 2～6 倍、SQL Server 快約 3～20 倍 |
-| 清單排序從「時間新到舊、Id 小到大」改成「時間新到舊、Id 大到小」 | 同一秒的兩片誰先誰後對使用者沒有差別，但方向一致時，索引整個倒著讀就是這個順序，不必先排序。SQL Server 的非叢集索引本來就帶著叢集鍵（Id），光改這行、不動索引，單日第 1 頁就從約 26 ms 變成約 7.5 ms |
+| `IX_INSPECTION_RESULTS_TimeRange`（`InspectedAtUtc, Id, MachineId, AoiVerdict, DefectType, ReviewStatus`）取代只有 `InspectedAtUtc` 的索引 | 報表要的欄位都在索引裡，Oracle 從全表掃描變成只讀索引，讀取量少六到九成，7 天報表快約 30%、單一機台快約 60%～70%；開頭是時間，原本時間索引能做的它都能做 |
+| `IX_INSPECTION_RESULTS_ReviewQueue`（`ReviewStatus, AoiVerdict, InspectedAtUtc, Id`）取代只有 `ReviewStatus` 的索引 | 預設畫面的篩選與排序都在索引裡：筆數只數索引，分頁讀 50 筆就停。讀取量少了 97% 以上，時間 Oracle 快約 3.5～4 倍、SQL Server 快約 3～20 倍 |
+| 清單排序從「時間新到舊、Id 小到大」改成「時間新到舊、Id 大到小」 | 同一秒的兩片誰先誰後對使用者沒有差別，但方向一致時，索引整個倒著讀就是這個順序，不必先排序（兩個改動各自的效果見上表） |
 
-第一版只換成（`InspectedAtUtc, MachineId, AoiVerdict, DefectType, ReviewStatus`）與（`ReviewStatus, InspectedAtUtc`），沒有改查詢（`scripts/perf/experiment-v1-*.sql`）。報表的讀取量一樣降了，但預設畫面在 Oracle 反而變慢：buffers 從 2,590 變成 6,253，因為 `AoiVerdict` 不在索引裡還是要回表，排序的第二個鍵 `Id` 也不在，整段 6,215 筆仍要排序。補上這兩欄、把排序方向改成一致後，才變成讀 59 個 buffers 就結束。
+第一版只換成（`InspectedAtUtc, MachineId, AoiVerdict, DefectType, ReviewStatus`）與（`ReviewStatus, InspectedAtUtc`），沒有改查詢（`scripts/perf/experiment-v1-*.sql`）。報表的讀取量一樣降了，但預設畫面在 Oracle 反而變差：buffers 從 2,590 變成 6,253（這組數字是在另一份資料上量的，順序與上表無關），因為 `AoiVerdict` 不在索引裡還是要回表，排序的第二個鍵 `Id` 也不在，整段 6,215 筆仍要排序。補上這兩欄、把排序方向改成一致後，才變成讀 59 個 buffers 就結束。
 
 ### 取捨與還沒解決的
 
-- **寫入變慢**：Oracle 每寫一列多花約 0.08 ms（10 萬列從 10 秒變 18 秒），SQL Server 量不出差別；兩個索引的空間約多 1.6～1.9 倍。一份一天的 CSV（三台機台約 1,500 列）在 Oracle 多不到 0.2 秒。這個系統讀遠多於寫（匯入一天幾次，報表與清單整天在查），所以接受。若改成即時逐片寫入、每秒幾百片，要重新評估。
-- **SQL Server 的報表時間沒有變快**，7 天與 30 天還慢了約 5%～25%，雖然邏輯讀取只剩五分之一。這個環境資料全部在記憶體裡、計畫是 20 條執行緒平行，時間主要花在每列算台灣日期與 hash 彙總，少讀的頁數省不到時間；原因沒有再往下追。索引定義放在 Infrastructure、兩種資料庫共用，所以以預設的 Oracle 為準，SQL Server 這部分接受。
-- **報表 30 天在兩邊都還要 260～420 ms**：讀取量已經降了，剩下的是 50 萬列逐列算 `TRUNC(... + 8 小時)` 再彙總。再快要改資料模型，例如存一欄台灣日期、或每天預先彙總一張日報表；目前沒做。
-- **Oracle 的單日清單（沒有其他篩選）仍是全表掃描**：一天約 1.7% 的資料，最佳化器估計「讀索引再逐列回表」比整表多區塊讀取貴，就算現在可以讀到第 50 筆就停也沒選。實測 40～50 ms，沒有再用 hint 或改寫去逼它。
+- **寫入變慢**：Oracle 每寫一列多花約 0.08 ms（10 萬列從 10 秒變 18 秒），SQL Server 量不出差別；兩個索引的空間約多 1.6～1.9 倍。照這個比例，一份一天的 CSV（三台機台約 1,500 列）在 Oracle 多約 0.1 秒（近似，見上面寫入成本的說明）。這個系統讀遠多於寫（匯入一天幾次，報表與清單整天在查），所以接受。若改成即時逐片寫入、每秒幾百片，要重新評估。
+- **SQL Server 有三個情境變慢**（兩輪各自比較）：報表 7 天慢 27%／8%、30 天慢 21%／27%，「30 天 NG 色不均」清單慢 32%／12%；雖然這三個的邏輯讀取都降到三分之一以下。這個環境資料全部在記憶體裡、計畫是 20 條執行緒平行，時間主要花在每列算台灣日期與 hash 彙總，少讀的頁數省不到時間；原因沒有再往下追。Oracle 的 30 天報表也沒有變快（慢 8%／2%）。索引定義放在 Infrastructure、兩種資料庫共用，所以以預設的 Oracle 為準，SQL Server 這部分接受。
+- **報表 30 天仍要 140～420 ms**：讀取量已經降了，剩下的是 50 萬列逐列算 `TRUNC(... + 8 小時)` 再彙總。再快要改資料模型，例如存一欄台灣日期、或每天預先彙總一張日報表；目前沒做。
+- **Oracle 的單日清單（沒有其他篩選）仍是全表掃描**：一天約 1.7% 的資料，最佳化器估計「讀索引再逐列回表」比整表多區塊讀取貴，就算現在可以讀到第 50 筆就停也沒選。實測約 33～47 ms，沒有再用 hint 或改寫去逼它。
+- **`ReviewQueue` 只照顧預設畫面**：預設畫面再加機台篩選時，機台是透過代碼 join 機台表比對，不在索引裡，要讀完範圍內的索引項目、回表後才篩；只篩複判狀態、不篩 NG 時，第二欄 `AoiVerdict` 沒有條件，時間順序不連續，還是要排序。這兩種用法沒有量，也沒有為它們加索引。
 - 只量了查詢本身，沒有量多人同時使用時的併發與鎖。
 
 ### 重現方式
 
+以下用 Git Bash；`PERF_DB_PASSWORD` 只給這個暫時環境用，要符合 SQL Server 的複雜度規則（大小寫、數字），而且**不要含 `@` 或 `/`**（會弄壞 sqlplus 的連線字串）。
+
 ```bash
-export PERF_DB_PASSWORD='<只給這個暫時環境用的密碼>'   # SQL Server 要求含大小寫、數字、符號
+export PERF_DB_PASSWORD='PerfOnly2026x'
+export MSYS_NO_PATHCONV=1   # Git Bash 才需要：不要把 /tmp/... 轉成 Windows 路徑
+dotnet tool restore         # dotnet-ef
 docker compose -f scripts/perf/compose.perf.yaml --profile sqlserver up -d --build  # 埠號 1522／1434／5081／5082，跟正式那組錯開
 
-# 建 schema 到「調整前」（QueryIndexes 的前一個 migration），兩邊各一次
-Auth__SigningKey=design-time-only-key-0123456789abcdefghij Database__Provider=Oracle \
-  ConnectionStrings__Aoi="User Id=aoi;Password=$PERF_DB_PASSWORD;Data Source=localhost:1522/FREEPDB1" \
+ORA="aoi/$PERF_DB_PASSWORD@//localhost:1521/FREEPDB1"; SYS="system/$PERF_DB_PASSWORD@//localhost:1521/FREEPDB1"
+SQLCMD="docker exec aoi-perf-mssql-1 /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P $PERF_DB_PASSWORD -d aoi"
+for f in seed-oracle.sql reset-oracle.sql reset-oracle-allstats.sql plans-oracle.sql; do docker cp scripts/perf/$f aoi-perf-oracle-1:/tmp/; done
+for f in seed-sqlserver.sql reset-sqlserver.sql plans-sqlserver.sql; do docker cp scripts/perf/$f aoi-perf-mssql-1:/tmp/; done
+
+# 1. 建 schema 到「調整前」（QueryIndexes 的前一個 migration）
+export Auth__SigningKey=design-time-only-key-0123456789abcdefghij
+Database__Provider=Oracle ConnectionStrings__Aoi="User Id=aoi;Password=$PERF_DB_PASSWORD;Data Source=localhost:1522/FREEPDB1" \
   dotnet ef database update DefectImages --project src/AoiTracker.Migrations.Oracle --startup-project src/AoiTracker.Api
-#（SQL Server：Database__Provider=SqlServer、連 localhost,1434、--project src/AoiTracker.Migrations.SqlServer）
+Database__Provider=SqlServer ConnectionStrings__Aoi="Server=localhost,1434;Database=aoi;User Id=sa;Password=$PERF_DB_PASSWORD;TrustServerCertificate=True" \
+  dotnet ef database update DefectImages --project src/AoiTracker.Migrations.SqlServer --startup-project src/AoiTracker.Api
 
-# 灌 100 萬筆（60 天）
-docker cp scripts/perf/seed-oracle.sql aoi-perf-oracle-1:/tmp/ && docker exec aoi-perf-oracle-1 sqlplus -s "aoi/$PERF_DB_PASSWORD@//localhost:1521/FREEPDB1" @/tmp/seed-oracle.sql 1000000 60
-docker cp scripts/perf/seed-sqlserver.sql aoi-perf-mssql-1:/tmp/ && docker exec aoi-perf-mssql-1 /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$PERF_DB_PASSWORD" -d aoi -v RowCount=1000000 DayCount=60 -i /tmp/seed-sqlserver.sql
+# 2. 灌 100 萬筆（60 天）；腳本最後會收集統計
+docker exec aoi-perf-oracle-1 sqlplus -s "$ORA" @/tmp/seed-oracle.sql 1000000 60
+$SQLCMD -v RowCount=1000000 DayCount=60 -i /tmp/seed-sqlserver.sql
 
-# 每一輪量測：清快取（reset-*.sql）→ 打 API → 看計畫（plans-*.sql）
-docker exec aoi-perf-oracle-1 sqlplus -s "system/$PERF_DB_PASSWORD@//localhost:1521/FREEPDB1" @/tmp/reset-oracle.sql   # 先 docker cp 進去
-dotnet run scripts/perf/MeasureApi.cs -- http://localhost:5081 21   # Oracle；SQL Server 是 5082
-docker exec aoi-perf-oracle-1 sqlplus -s "system/$PERF_DB_PASSWORD@//localhost:1521/FREEPDB1" @/tmp/plans-oracle.sql
+# 3. 每一輪計時：重新收集統計、清快取 → 打 API
+echo "EXEC DBMS_STATS.GATHER_SCHEMA_STATS(ownname => USER, cascade => TRUE);" | docker exec -i aoi-perf-oracle-1 sqlplus -s "$ORA"
+docker exec aoi-perf-oracle-1 sqlplus -s "$SYS" @/tmp/reset-oracle.sql          # statistics_level=TYPICAL＋清 cursor
+$SQLCMD -Q "UPDATE STATISTICS INSPECTION_RESULTS WITH FULLSCAN" && $SQLCMD -i /tmp/reset-sqlserver.sql
+dotnet run scripts/perf/MeasureApi.cs -- http://localhost:5081 21   # Oracle
+dotnet run scripts/perf/MeasureApi.cs -- http://localhost:5082 21   # SQL Server
+$SQLCMD -W -s "|" -i /tmp/plans-sqlserver.sql                               # SQL Server 的讀取量與運算子
 
-# 「調整後」：套到最新的 migration，重新收集統計後再量一次；寫入成本另外量
-dotnet ef database update ...   # 同上，不指定 migration
+# 4. Oracle 的計畫另外一輪抓（這一輪的時間不採用），抓完改回 TYPICAL
+docker exec aoi-perf-oracle-1 sqlplus -s "$SYS" @/tmp/reset-oracle-allstats.sql
+dotnet run scripts/perf/MeasureApi.cs -- http://localhost:5081 21
+docker exec aoi-perf-oracle-1 sqlplus -s "$SYS" @/tmp/plans-oracle.sql
+docker exec aoi-perf-oracle-1 sqlplus -s "$SYS" @/tmp/reset-oracle.sql
+
+# 5.「調整後」：兩邊都 dotnet ef database update QueryIndexes，再做一次第 3、4 步；要量來回就再 update DefectImages
+# 6. 寫入成本（不動正式資料表）
 dotnet run scripts/perf/WriteCost.cs -- oracle "User Id=aoi;Password=$PERF_DB_PASSWORD;Data Source=localhost:1522/FREEPDB1"
+dotnet run scripts/perf/WriteCost.cs -- sqlserver "Server=localhost,1434;Database=aoi;User Id=sa;Password=$PERF_DB_PASSWORD;TrustServerCertificate=True"
 
 docker compose -f scripts/perf/compose.perf.yaml --profile sqlserver down -v   # 整組清掉
 ```
 
-排序改寫屬於 API 程式，量「調整前」時要用改寫前的版本建 API 映像（`git checkout` 到這個 commit 的前一個再 `up --build`）。
+排序改寫屬於 API 程式：量「調整前」時要用改寫前的版本建 API 映像（例如 `git worktree add` 到這個 commit 的前一個，另外起一個 API 容器），新舊兩個 API 可以同時連著同一個資料庫輪流量。Oracle Free 在這台機器偶爾會斷線（`ORA-03135`），`dotnet ef database update` 失敗時用 `dotnet ef migrations list` 確認實際套到哪裡再重跑。
 
 ## 已知限制
 

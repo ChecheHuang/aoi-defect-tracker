@@ -16,8 +16,17 @@ public sealed class FakeGeminiHandler : HttpMessageHandler
 
     public Func<HttpResponseMessage> Respond { get; set; } = () => Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.9);
 
-    /// <summary>設定之後，請求進來會先停住，等測試呼叫 SetResult 才回應；用來製造「上傳還在等模型」的時間窗。</summary>
-    public TaskCompletionSource? Hold { get; set; }
+    private TaskCompletionSource? _hold;
+
+    /// <summary>
+    /// 設定之後，下一個進來的請求會先停住，等測試呼叫 SetResult 才回應；用來製造「上傳還在等模型」的時間窗。
+    /// 只卡一個請求：之後進來的照常馬上回應。回應內容在進來的那一刻就決定（之後再改 Respond 不影響它）
+    /// </summary>
+    public TaskCompletionSource? Hold
+    {
+        get => _hold;
+        set => _hold = value;
+    }
 
     /// <summary>有請求停在 <see cref="Hold"/> 時完成。</summary>
     public TaskCompletionSource Arrived { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -52,12 +61,13 @@ public sealed class FakeGeminiHandler : HttpMessageHandler
         var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
         var apiKey = request.Headers.TryGetValues("x-goog-api-key", out var values) ? values.Single() : null;
         lock (_received) _received.Add(new ReceivedRequest(request.RequestUri!, apiKey, body));
-        if (Hold is { } hold)
+        var response = Respond();
+        if (Interlocked.Exchange(ref _hold, null) is { } hold)
         {
             Arrived.TrySetResult();
             await hold.Task;
         }
-        return Respond();
+        return response;
     }
 
     // IHttpClientFactory 會定期回收並 Dispose handler；這個假物件整個測試期間共用，不讓它被處置

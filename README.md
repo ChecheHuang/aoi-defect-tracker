@@ -62,7 +62,7 @@ CSV 驗證、良率計算和複判規則放在 `AoiTracker.Domain`，這一層�
 
 報表在資料庫裡彙總：依（台灣日期、機台、判定、缺陷、複判狀態）`GROUP BY` 計數，只傳回幾十列，良率公式再交給 Domain 計算。最早的版本是把每片面板的明細都拉回 API 再算，一週一萬片還好，產線一天幾十萬片時，記憶體和傳輸量都會跟著漲。台灣日期在 SQL 裡算，EF Core 在 Oracle 實際產生的是 `TRUNC("i"."InspectedAtUtc" + NUMTODSINTERVAL(CAST(8.0E0d AS BINARY_DOUBLE),'HOUR'))`。
 
-索引是量過才加的：在 Oracle 與 SQL Server 各灌 100 萬筆（60 天、3 台機台），從 API 實際送出的 SQL 看執行計畫。原本報表在 Oracle 是全表掃描、清單預設畫面要回表再排序；換成兩個複合索引、把清單排序的第二個鍵改成跟時間同方向之後，預設畫面讀取量少了 97% 以上（Oracle 23～32 ms → 5～14 ms，SQL Server 53～73 ms → 3.5～16 ms），Oracle 的 7 天報表 83～101 ms → 61～66 ms。代價是 Oracle 寫入每列慢約 0.08 ms；SQL Server 的報表讀取量降到五分之一，時間卻沒有變快。數字、執行計畫重點與取捨見 [docs/design.md〈資料庫效能〉](docs/design.md#資料庫效能)。
+索引是量過才加的：在 Oracle 與 SQL Server 各灌 100 萬筆（60 天、3 台機台），從 API 實際送出的 SQL 看執行計畫。原本報表在 Oracle 是全表掃描、清單預設畫面要回表再排序；換成兩個複合索引、把清單排序的第二個鍵改成跟時間同方向之後，預設畫面讀取量少了 97% 以上（Oracle 11～12 ms → 3 ms，SQL Server 53～73 ms → 3.5～16 ms），Oracle 的 7 天報表 52～55 ms → 37 ms。代價是 Oracle 寫入每列慢約 0.08 ms；SQL Server 的報表讀取量降到五分之一，時間卻變慢約 8%～27%，30 天的色不均清單也慢了 12%～32%。數字、執行計畫重點與取捨見 [docs/design.md〈資料庫效能〉](docs/design.md#資料庫效能)。
 
 Oracle 的 `IN` 最多只能放 1000 個值，所以查重複資料時要分批。另外，Oracle 的 `TIMESTAMP` 與 SQL Server 的 `datetime2` 讀回來都不帶時區（`DateTimeKind.Unspecified`），要用 EF Core 的 ValueConverter 補上 UTC，不然 API 回傳的時間會少掉結尾的 `Z`。
 

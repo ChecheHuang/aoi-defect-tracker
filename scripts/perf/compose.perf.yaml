@@ -1,5 +1,5 @@
 # 效能量測專用的一次性環境：獨立的 compose project（aoi-perf），埠號跟正式那組錯開，可以同時存在。
-# 資料庫不掛具名 volume，量完用 down -v 整個清掉。步驟見 scripts/perf/README.md
+# 資料庫不掛具名 volume，量完用 down -v 整個清掉。步驟與結果見 docs/design.md〈資料庫效能〉
 name: aoi-perf
 
 services:
@@ -29,6 +29,8 @@ services:
       Auth__SigningKey: perf-only-signing-key-0123456789abcdefghij
       # 每個 SQL 指令與它在資料庫花的毫秒數都寫進 log
       Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Information
+      # 影像寫在容器裡（映像已建好這個資料夾並交給執行身分），down 時跟著容器一起清掉
+      Images__RootPath: /data/images
     ports:
       - "5081:8080"
     depends_on:
@@ -61,6 +63,8 @@ services:
       Database__MigrateOnStartup: "false"
       Auth__SigningKey: perf-only-signing-key-0123456789abcdefghij
       Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Information
+      # 影像寫在容器裡（映像已建好這個資料夾並交給執行身分），down 時跟著容器一起清掉
+      Images__RootPath: /data/images
     ports:
       - "5082:8080"
     depends_on:

@@ -4,9 +4,13 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using AoiTracker.Api.Images;
+using AoiTracker.Domain.Images;
+using AoiTracker.Infrastructure;
 using AoiTracker.Infrastructure.Storage;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace AoiTracker.Api.Tests;
 
@@ -266,17 +270,20 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task 上傳還在等模型時按重新初判_回409_不會兩次互蓋()
+    public async Task 上傳還在等模型時按重新初判_處理中還沒逾時_回409()
     {
+        // 這裡的 409 來自 Domain 的時間檢查：讀出來就是「處理中、還沒超過 60 秒」，不會送 UPDATE。
+        // 資料庫併發權杖擋下的情況見「讀出來之後被別人搶先開始」與「卡住超過 60 秒被接手」兩個測試
         var id = await ImportPanel(date: "2026-10-14", serial: "P-IMG-14");
         fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Scratch", confidence: 0.9);
         fixture.Gemini.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = fixture.Gemini.Hold;
 
         var uploading = Qa.PostAsync($"/api/results/{id}/images", ImageForm(Png("img-14")));
         await fixture.Gemini.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
         var imageId = (await ReadJson(await Qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray().Single().GetProperty("id").GetInt64();
         var meanwhile = await Qa.PostAsync($"/api/images/{imageId}/assessment", null);
-        fixture.Gemini.Hold.SetResult();
+        release.SetResult();
         var uploaded = await uploading;
 
         Assert.Equal(HttpStatusCode.Conflict, meanwhile.StatusCode);
@@ -285,24 +292,96 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task 兩人同時按重新初判_只有一個去問模型()
+    public async Task 兩人先後按重新初判_第一個還在等模型時_第二個一定回409_只問模型一次()
     {
         var id = await ImportPanel(date: "2026-10-15", serial: "P-IMG-15");
         fixture.Gemini.Respond = () => FakeGeminiHandler.Json(HttpStatusCode.ServiceUnavailable, "{}");
         var imageId = (await Upload(id, Png("img-15"))).GetProperty("id").GetInt64();
         var otherQa = await fixture.ClientAsAsync("qa2");
         fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.7);
+        fixture.Gemini.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = fixture.Gemini.Hold;
         var before = fixture.Gemini.Received.Count;
 
-        var responses = await Task.WhenAll(
-            Qa.PostAsync($"/api/images/{imageId}/assessment", null),
-            otherQa.PostAsync($"/api/images/{imageId}/assessment", null));
+        // 第一個已經把狀態搶成處理中、正卡在等模型
+        var first = Qa.PostAsync($"/api/images/{imageId}/assessment", null);
+        await fixture.Gemini.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        var second = await otherQa.PostAsync($"/api/images/{imageId}/assessment", null);
+        release.SetResult();
 
-        // 後到的那個：還在處理中（409），或前一個已經成功（400：已經有建議）
-        var statuses = responses.Select(r => r.StatusCode).ToList();
-        Assert.Single(statuses, HttpStatusCode.OK);
-        Assert.Single(statuses, s => s is HttpStatusCode.Conflict or HttpStatusCode.BadRequest);
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await first).StatusCode);
         Assert.Equal(before + 1, fixture.Gemini.Received.Count);
+    }
+
+    [Fact]
+    public async Task 讀出來之後被別人搶先開始_資料庫併發權杖擋下_不會再問一次模型()
+    {
+        var id = await ImportPanel(date: "2026-10-17", serial: "P-IMG-17");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Json(HttpStatusCode.ServiceUnavailable, "{}");
+        var imageId = (await Upload(id, Png("img-17"))).GetProperty("id").GetInt64();
+
+        // A 先把影像讀出來（記憶體裡是「失敗」），還沒寫回去之前，B 透過 API 重新初判成功
+        using var scope = fixture.Factory.Services.CreateScope();
+        var staleImage = await scope.ServiceProvider.GetRequiredService<AoiDbContext>().DefectImages.SingleAsync(i => i.Id == imageId);
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Particle", confidence: 0.8);
+        Assert.Equal(HttpStatusCode.OK, (await (await fixture.ClientAsAsync("qa2")).PostAsync($"/api/images/{imageId}/assessment", null)).StatusCode);
+        var before = fixture.Gemini.Received.Count;
+
+        // A 照記憶體裡的狀態判斷可以重試，但 UPDATE 帶著舊的 AiStatus／AiRequestedAtUtc 當條件，一列都更新不到
+        var service = scope.ServiceProvider.GetRequiredService<DefectImageService>();
+        await Assert.ThrowsAsync<AssessmentInProgressException>(() => service.ReassessAsync(staleImage, CancellationToken.None));
+
+        Assert.Equal(before, fixture.Gemini.Received.Count);
+        var current = (await ReadJson(await Qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray().Single().GetProperty("ai");
+        Assert.Equal(("Succeeded", "Particle"), (current.GetProperty("status").GetString(), current.GetProperty("defectType").GetString()));
+    }
+
+    [Fact]
+    public async Task 卡住超過60秒被別人接手_原本那次的結果寫不回去()
+    {
+        // 用可以手動快轉的時鐘，不必真的等 60 秒
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        await using var factory = fixture.Factory.WithWebHostBuilder(host => host.ConfigureTestServices(services =>
+            services.AddSingleton<TimeProvider>(clock)));
+        var qa = await fixture.ClientAsAsync("qa", factory);
+        var qa2 = await fixture.ClientAsAsync("qa2", factory);
+        var id = await ImportPanel(date: "2026-10-18", serial: "P-IMG-18");
+
+        // 上傳的那次卡在等模型，它拿到的會是「真不良」
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Scratch", confidence: 0.9);
+        fixture.Gemini.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = fixture.Gemini.Hold;
+        var uploading = qa.PostAsync($"/api/results/{id}/images", ImageForm(Png("img-18")));
+        await fixture.Gemini.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        var imageId = (await ReadJson(await qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray().Single().GetProperty("id").GetInt64();
+
+        // 超過 60 秒還沒結果，視為中斷；qa2 接手，拿到「疑似誤判」
+        clock.Advance(DefectImage.StaleAfter + TimeSpan.FromSeconds(1));
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.6);
+        var takeOver = await qa2.PostAsync($"/api/images/{imageId}/assessment", null);
+        release.SetResult();
+        var uploaded = await uploading;
+
+        Assert.Equal(HttpStatusCode.OK, takeOver.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, uploaded.StatusCode);
+        // 原本那次寫回時被併發權杖擋下、結果丟掉；回應與資料庫都是接手那次的結果
+        Assert.Equal("FalseCall", (await ReadJson(uploaded)).GetProperty("ai").GetProperty("verdict").GetString());
+        var current = (await ReadJson(await qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray().Single().GetProperty("ai");
+        Assert.Equal(("Succeeded", "FalseCall"), (current.GetProperty("status").GetString(), current.GetProperty("verdict").GetString()));
+    }
+
+    [Fact]
+    public async Task 能不能重新初判由伺服器算好_失敗的可以_有建議的不行()
+    {
+        var id = await ImportPanel(date: "2026-10-19", serial: "P-IMG-19");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Json(HttpStatusCode.ServiceUnavailable, "{}");
+        var failed = await Upload(id, Png("img-19"));
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.6);
+        var succeeded = await Upload(id, Png("img-19b"));
+
+        Assert.True(failed.GetProperty("ai").GetProperty("canReassess").GetBoolean());
+        Assert.False(succeeded.GetProperty("ai").GetProperty("canReassess").GetBoolean());
     }
 
     [Fact]

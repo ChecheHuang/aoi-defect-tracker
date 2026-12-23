@@ -59,6 +59,8 @@ export interface AiSuggestion {
   assessedAtUtc: string | null
   // 這一次初判開始的時間；處理中太久就當成中斷，可以重試
   requestedAtUtc: string | null
+  // 查詢當下（伺服器時間）能不能重新初判；不用瀏覽器的時鐘自己算
+  canReassess: boolean
 }
 
 export interface DefectImage {
@@ -109,7 +111,14 @@ export interface ResultQuery {
   pageSize?: number
 }
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  readonly status?: number
+
+  constructor(message: string, status?: number) {
+    super(message)
+    this.status = status
+  }
+}
 
 const toQueryString = (params: object): string =>
   new URLSearchParams(
@@ -137,7 +146,7 @@ async function send(path: string, init?: RequestInit): Promise<Response> {
   }
   if (response.status === HTTP_FORBIDDEN) throw new ApiError('這個帳號沒有權限執行這個操作')
   const problem = await response.json().catch(() => null)
-  throw new ApiError(problem?.title ?? `請求失敗（${response.status}）`)
+  throw new ApiError(problem?.title ?? `請求失敗（${response.status}）`, response.status)
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

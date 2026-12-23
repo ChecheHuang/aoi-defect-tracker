@@ -64,7 +64,7 @@ public sealed class ImageFile
         if (size.Width > MaxDimension || size.Height > MaxDimension || size.Width * size.Height > MaxPixels)
             throw new DomainException($"影像太大：{size.Width}×{size.Height}，長寬上限 {MaxDimension}、總像素上限 {MaxPixels / 1_000_000} 百萬");
 
-        return new ImageFile(bytes, format.ContentType, format.Extension, width: (int)size.Width, height: (int)size.Height);
+        return new ImageFile(content: bytes, contentType: format.ContentType, extension: format.Extension, width: (int)size.Width, height: (int)size.Height);
     }
 
     // PNG：簽章（8）之後第一個 chunk 必須是 IHDR，內容開頭是寬、高（各 4 bytes，big-endian）

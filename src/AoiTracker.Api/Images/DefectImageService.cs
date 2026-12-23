@@ -68,7 +68,7 @@ public sealed class DefectImageService(
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
             logger.LogError(e, "影像 {ImageId} 的檔案不存在（{StorageKey}）", image.Id, image.StorageKey);
-            throw new ImageFileMissingException(image.Id, e);
+            throw new ImageFileMissingException(imageId: image.Id, inner: e);
         }
 
         image.BeginReassessment(clock.GetUtcNow().UtcDateTime);

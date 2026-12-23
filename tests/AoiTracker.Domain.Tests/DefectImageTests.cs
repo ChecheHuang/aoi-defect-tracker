@@ -160,6 +160,19 @@ public class DefectImageTests
         Assert.Equal((AiAssessmentStatus.Pending, takeOver), (image.AiStatus, image.AiRequestedAtUtc));
     }
 
+    [Theory]
+    [InlineData(AiAssessmentStatus.Failed, 0, true)]
+    [InlineData(AiAssessmentStatus.NotConfigured, 0, true)]
+    [InlineData(AiAssessmentStatus.Succeeded, 3600, false)]
+    [InlineData(AiAssessmentStatus.Pending, 59, false)]
+    [InlineData(AiAssessmentStatus.Pending, 60, true)]
+    public void 能不能重新初判_看狀態與處理中多久(AiAssessmentStatus status, int secondsSinceRequested, bool expected)
+    {
+        var result = DefectImage.CanReassessAt(status: status, requestedAtUtc: Now, nowUtc: Now.AddSeconds(secondsSinceRequested));
+
+        Assert.Equal(expected, result);
+    }
+
     [Fact]
     public void 失敗後可以馬上重新初判_錯誤訊息過長時截斷()
     {

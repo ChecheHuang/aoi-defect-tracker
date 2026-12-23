@@ -89,7 +89,7 @@ public class DefectImage
     {
         if (AiStatus == AiAssessmentStatus.Succeeded)
             throw new DomainException("這張影像已經有 AI 建議，不再重新分析");
-        if (AiStatus == AiAssessmentStatus.Pending && AiRequestedAtUtc > nowUtc - StaleAfter)
+        if (!CanReassessAt(status: AiStatus, requestedAtUtc: AiRequestedAtUtc, nowUtc: nowUtc))
             throw new AssessmentInProgressException();
 
         AiStatus = AiAssessmentStatus.Pending;
@@ -124,6 +124,17 @@ public class DefectImage
         AiStatus = AiAssessmentStatus.NotConfigured;
         AiError = null;
     }
+
+    /// <summary>
+    /// 現在能不能重新初判：失敗、沒設定金鑰，或處理中已經超過 <see cref="StaleAfter"/>。
+    /// 畫面上的「重新初判」按鈕也用這個判斷（由後端算好傳過去），用的是伺服器的時鐘，不受瀏覽器時間影響。
+    /// </summary>
+    public static bool CanReassessAt(AiAssessmentStatus status, DateTime? requestedAtUtc, DateTime nowUtc) => status switch
+    {
+        AiAssessmentStatus.Failed or AiAssessmentStatus.NotConfigured => true,
+        AiAssessmentStatus.Pending => requestedAtUtc is null || requestedAtUtc <= nowUtc - StaleAfter,
+        _ => false,
+    };
 
     // 結果只能寫回「正在進行的那一次」；不是的話是呼叫順序寫錯，不是使用者的錯
     private void EnsurePending()
