@@ -5,7 +5,7 @@ import { use } from 'echarts/core'
 import { BarChart, LineChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { ApiError, downloadExcel, getDefects, getYield, type DefectCount, type YieldSummary } from '../api'
+import { ApiError, downloadExcel, getAiAgreement, getDefects, getYield, type AiAgreementSummary, type DefectCount, type YieldSummary } from '../api'
 import DateRange from '../components/DateRange.vue'
 import { addDays, DEFECT_LABELS, formatPercent, taipeiToday } from '../format'
 
@@ -16,6 +16,7 @@ const range = reactive({ from: addDays({ date: today, days: -6 }), to: today })
 const byDay = ref<YieldSummary[]>([])
 const byMachine = ref<YieldSummary[]>([])
 const defects = ref<DefectCount[]>([])
+const agreement = ref<AiAgreementSummary | null>(null)
 const error = ref('')
 
 // 只採用最後一次送出的查詢結果（先送的可能比較晚回來）
@@ -30,11 +31,12 @@ async function load() {
       getYield({ ...range, groupBy: 'Day' }),
       getYield({ ...range, groupBy: 'Machine' }),
       getDefects(range),
+      getAiAgreement(range),
     ])
-    if (ticket === latestQuery) [byDay.value, byMachine.value, defects.value] = loaded
+    if (ticket === latestQuery) [byDay.value, byMachine.value, defects.value, agreement.value] = loaded
   } catch (e) {
     if (ticket !== latestQuery) return
-    ;[byDay.value, byMachine.value, defects.value] = [[], [], []]
+    ;[byDay.value, byMachine.value, defects.value, agreement.value] = [[], [], [], null]
     error.value = e instanceof ApiError ? e.message : '載入失敗'
   }
 }
@@ -94,6 +96,17 @@ onMounted(load)
         <h3>缺陷分佈</h3>
         <VChart class="chart" :option="defectChart" autoresize />
       </div>
+    </div>
+
+    <div v-if="agreement" class="card">
+      <h3>AI 初判與人工複判</h3>
+      <ul class="stats">
+        <li><span>一致率</span><b>{{ formatPercent(agreement.agreementRate) }}</b></li>
+        <li><span>比較片數</span><b>{{ agreement.compared }}</b></li>
+        <li><span>AI 說真不良、人判誤判</span><b>{{ agreement.aiDefectHumanFalseCall }}</b></li>
+        <li><span>AI 說誤判、人判真不良</span><b class="ng">{{ agreement.aiFalseCallHumanDefect }}</b></li>
+      </ul>
+      <p class="muted">只算這段期間已複判、且有 AI 建議的面板；同一片有多張影像時用最後一個建議。</p>
     </div>
 
     <h3>各機台</h3>

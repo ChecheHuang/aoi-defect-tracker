@@ -84,6 +84,85 @@ namespace AoiTracker.Migrations.Oracle
                         });
                 });
 
+            modelBuilder.Entity("AoiTracker.Domain.Images.DefectImage", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("NUMBER(19)");
+
+                    OraclePropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime?>("AiAssessedAtUtc")
+                        .HasColumnType("TIMESTAMP(7)");
+
+                    b.Property<double?>("AiConfidence")
+                        .HasColumnType("BINARY_DOUBLE");
+
+                    b.Property<string>("AiDefectType")
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)");
+
+                    b.Property<string>("AiError")
+                        .HasMaxLength(500)
+                        .HasColumnType("NVARCHAR2(500)");
+
+                    b.Property<string>("AiModel")
+                        .HasMaxLength(50)
+                        .HasColumnType("NVARCHAR2(50)");
+
+                    b.Property<string>("AiReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("NVARCHAR2(500)");
+
+                    b.Property<string>("AiStatus")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)");
+
+                    b.Property<string>("AiVerdict")
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("NVARCHAR2(50)");
+
+                    b.Property<long>("ResultId")
+                        .HasColumnType("NUMBER(19)");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("NVARCHAR2(64)");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("NUMBER(19)");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)");
+
+                    b.Property<DateTime>("UploadedAtUtc")
+                        .HasColumnType("TIMESTAMP(7)");
+
+                    b.Property<string>("UploadedBy")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("NVARCHAR2(50)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StorageKey")
+                        .IsUnique();
+
+                    b.HasIndex("ResultId", "Sha256")
+                        .IsUnique();
+
+                    b.ToTable("DEFECT_IMAGES", (string)null);
+                });
+
             modelBuilder.Entity("AoiTracker.Domain.InspectionBatch", b =>
                 {
                     b.Property<int>("Id")
@@ -259,6 +338,15 @@ namespace AoiTracker.Migrations.Oracle
                     b.HasIndex("ResultId");
 
                     b.ToTable("REVIEW_EVENTS", (string)null);
+                });
+
+            modelBuilder.Entity("AoiTracker.Domain.Images.DefectImage", b =>
+                {
+                    b.HasOne("AoiTracker.Domain.InspectionResult", null)
+                        .WithMany()
+                        .HasForeignKey("ResultId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("AoiTracker.Domain.InspectionResult", b =>

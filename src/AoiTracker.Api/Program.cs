@@ -1,8 +1,10 @@
 using System.Text.Json.Serialization;
 using AoiTracker.Api.Auth;
+using AoiTracker.Api.Images;
 using AoiTracker.Api.Imports;
 using AoiTracker.Domain;
 using AoiTracker.Infrastructure;
+using AoiTracker.Infrastructure.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics;
@@ -23,6 +25,14 @@ builder.Services.AddDbContext<AoiDbContext>(options => _ = provider switch
 });
 builder.Services.AddScoped<CsvImporter>();
 builder.Services.AddSingleton(TimeProvider.System);
+
+// 瑕疵影像：檔案放在 Images:RootPath（容器裡是掛 Docker volume 的資料夾），資料庫只存中繼資料
+var imageRoot = builder.Configuration["Images:RootPath"] ?? Path.Combine(builder.Environment.ContentRootPath, "data", "images");
+builder.Services.AddSingleton<IImageStore>(new FileSystemImageStore(imageRoot));
+// Gemini:ApiKey 沒設定也能啟動，只是上傳的影像不會有 AI 建議
+builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.Section));
+builder.Services.AddHttpClient<GeminiImageAssessor>(client => client.Timeout = GeminiImageAssessor.Timeout);
+builder.Services.AddScoped<DefectImageService>();
 
 var signingKey = TokenIssuer.CreateKey(builder.Configuration["Auth:SigningKey"]);
 builder.Services.AddSingleton(signingKey);
@@ -95,6 +105,9 @@ if (app.Configuration.GetValue("Database:MigrateOnStartup", defaultValue: false)
     using var scope = app.Services.CreateScope();
     await scope.ServiceProvider.GetRequiredService<AoiDbContext>().Database.MigrateAsync();
 }
+
+if (string.IsNullOrWhiteSpace(app.Configuration[$"{GeminiOptions.Section}:ApiKey"]))
+    app.Logger.LogWarning("沒有設定 Gemini:ApiKey，瑕疵影像不會有 AI 初判建議");
 
 app.Run();
 

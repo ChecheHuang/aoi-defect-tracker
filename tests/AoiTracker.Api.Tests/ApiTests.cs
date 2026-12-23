@@ -248,6 +248,9 @@ public sealed class ApiTests(ApiFixture fixture) : IAsyncLifetime
     [InlineData("/api/batches")]
     [InlineData("/api/machines")]
     [InlineData("/api/auth/me")]
+    [InlineData("/api/results/1/images")]
+    [InlineData("/api/images/1/content")]
+    [InlineData("/api/reports/ai-agreement?from=2026-11-01&to=2026-11-01")]
     public async Task 沒登入_回401(string path)
     {
         var response = await fixture.Factory.CreateClient().GetAsync(path);

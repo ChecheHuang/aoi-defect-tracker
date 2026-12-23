@@ -18,7 +18,7 @@
 |---|---|
 | CSV 匯入（含驗證與錯誤回報） | 登入與權限（MVP 之後已加：示範帳號、檢視者與品管兩種角色） |
 | 不良品查詢、篩選、分頁 | 即時串接真實機台 |
-| 人工複判（真不良／誤判） | 圖片儲存與瑕疵影像檢視 |
+| 人工複判（真不良／誤判） | 圖片儲存與瑕疵影像檢視（MVP 之後已加：上傳、檢視、Gemini 初判建議） |
 | 良率報表＋匯出 Excel | 多語系 |
 | 對外 REST API＋Swagger | 部署到雲端（先跑在本機 Docker） |
 
@@ -57,6 +57,22 @@
 
 **唯一鍵**：`(PanelSerial, InspectedAt, MachineId)`，避免同一筆資料重複匯入。
 
+### DefectImage（NG 面板的瑕疵影像）
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| Id | long | PK |
+| ResultId | long | FK → InspectionResult，只限 AOI 判 NG 的面板 |
+| StorageKey | string(100) | 檔案儲存的鍵（`yyyy/MM/{guid}.png`），系統產生，唯一 |
+| ContentType | string(50) | 依檔案簽章判斷：`image/png`／`image/jpeg` |
+| SizeBytes | long | 上限 5 MB |
+| Sha256 | string(64) | 內容雜湊；`(ResultId, Sha256)` 唯一，擋重複上傳 |
+| UploadedBy／UploadedAt | string／DateTime | 上傳者帳號與時間（UTC） |
+| AiStatus | enum | `NotConfigured`／`Pending`／`Succeeded`／`Failed` |
+| AiVerdict、AiDefectType、AiConfidence、AiReason | | AI 建議：真不良或誤判、疑似缺陷類型、信心（0～1）、理由；只是建議，不改 ReviewStatus |
+| AiModel、AiError、AiAssessedAt | | 用的模型、失敗原因、初判時間 |
+
+影像檔本身放在檔案儲存（Docker volume），不進資料庫。
+
 ### 良率定義
 - **AOI 良率** = AOI 判 OK 片數 ÷ 總片數
 - **實際良率** = （AOI 判 OK＋複判為誤判）÷ 總片數；尚未複判的 NG 片暫時算不良
@@ -91,13 +107,15 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 | F6 | 缺陷分佈 | `GET /api/reports/defects?from&to&machine` |
 | F7 | 匯出 Excel | `GET /api/reports/yield.xlsx?from&to` → 三個工作表：良率-依日、良率-依機台、缺陷分佈 |
 | F8 | 機台清單 | `GET /api/machines` |
+| F9 | 瑕疵影像 | `POST/GET /api/results/{id}/images`、`GET /api/images/{id}/content`、`POST /api/images/{id}/assessment`（重新初判）；限 NG 面板，PNG／JPEG，上限 5 MB；上傳限品管人員 |
+| F10 | AI 一致率 | `GET /api/reports/ai-agreement?from&to` |
 
 所有 API 由 Swagger（OpenAPI）文件呈現。錯誤統一回傳 RFC 7807 Problem Details。
 
 ### 前端（Vue 3）畫面
 1. **匯入頁**：拖放 CSV → 顯示匯入結果與錯誤列。
-2. **不良品清單**：篩選列＋表格＋分頁；點一筆可複判。
-3. **報表頁**：日期區間、良率折線圖、缺陷分佈長條圖、匯出 Excel 按鈕。
+2. **不良品清單**：篩選列＋表格＋分頁；點一筆可複判。複判視窗可上傳、檢視瑕疵影像，並在按鈕旁顯示 AI 初判建議。
+3. **報表頁**：日期區間、良率折線圖、缺陷分佈長條圖、AI 建議與人工複判一致率、匯出 Excel 按鈕。
 
 ## 6. 技術與架構
 

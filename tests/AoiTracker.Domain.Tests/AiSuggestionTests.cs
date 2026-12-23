@@ -1,0 +1,80 @@
+using AoiTracker.Domain;
+using AoiTracker.Domain.Images;
+using AoiTracker.Domain.Reports;
+
+namespace AoiTracker.Domain.Tests;
+
+public class AiSuggestionTests
+{
+    [Fact]
+    public void 解析模型回傳的JSON()
+    {
+        var suggestion = AiSuggestion.FromModelJson("""{"verdict":"ConfirmedDefect","defectType":"Scratch","confidence":0.876543,"reason":" 細長亮線 "}""");
+
+        Assert.Equal((ReviewStatus.ConfirmedDefect, DefectType.Scratch, 0.8765, "細長亮線"),
+            (suggestion.Verdict, suggestion.DefectType, suggestion.Confidence, suggestion.Reason));
+    }
+
+    [Fact]
+    public void 誤判時缺陷類型None視為沒有缺陷()
+    {
+        var suggestion = AiSuggestion.FromModelJson("""{"verdict":"FalseCall","defectType":"None","confidence":0.9,"reason":"看不出缺陷"}""");
+
+        Assert.Equal(ReviewStatus.FalseCall, suggestion.Verdict);
+        Assert.Null(suggestion.DefectType);
+    }
+
+    [Theory]
+    [InlineData("""{"verdict":"Pending","defectType":"None","confidence":0.5,"reason":""}""")]       // 只能建議真不良或誤判
+    [InlineData("""{"verdict":"2","defectType":"None","confidence":0.5,"reason":""}""")]             // 數字不算合法的列舉
+    [InlineData("""{"verdict":"ConfirmedDefect","defectType":"Crack","confidence":0.5,"reason":""}""")]
+    [InlineData("""{"verdict":"ConfirmedDefect","defectType":"None","confidence":0.5,"reason":""}""")] // 真不良要說是哪種缺陷
+    [InlineData("""{"verdict":"FalseCall","defectType":"None","confidence":1.5,"reason":""}""")]
+    [InlineData("""{"verdict":"FalseCall","defectType":"None","confidence":"high","reason":""}""")]
+    [InlineData("""{"defectType":"None","confidence":0.5}""")]
+    [InlineData("""["FalseCall"]""")]
+    [InlineData("這張圖看起來是誤判")]
+    public void 不合格式的回應_丟AiResponseException而不是DomainException(string json)
+    {
+        Assert.Throws<AiResponseException>(() => AiSuggestion.FromModelJson(json));
+    }
+
+    [Fact]
+    public void 理由太長就截斷()
+    {
+        var suggestion = AiSuggestion.Create(verdict: ReviewStatus.FalseCall, defectType: null, confidence: 0.5, reason: new string('字', 600));
+
+        Assert.Equal(AiSuggestion.MaxReasonLength, suggestion.Reason.Length);
+    }
+}
+
+public class AiAgreementTests
+{
+    private static readonly DateTime T0 = new(2026, 12, 23, 0, 0, 0, DateTimeKind.Utc);
+
+    private static AiReviewPair Pair(long resultId, ReviewStatus ai, ReviewStatus human, int minutes = 0, long imageId = 1) =>
+        new(ResultId: resultId, ImageId: imageId, SuggestedAtUtc: T0.AddMinutes(minutes), AiVerdict: ai, HumanStatus: human);
+
+    [Fact]
+    public void 以面板為單位_同一片多張影像取最後一個建議()
+    {
+        var summary = AiAgreement.Summarize([
+            Pair(resultId: 1, ai: ReviewStatus.ConfirmedDefect, human: ReviewStatus.FalseCall, minutes: 0),
+            Pair(resultId: 1, ai: ReviewStatus.FalseCall, human: ReviewStatus.FalseCall, minutes: 5, imageId: 2),
+            Pair(resultId: 2, ai: ReviewStatus.ConfirmedDefect, human: ReviewStatus.FalseCall),
+            Pair(resultId: 3, ai: ReviewStatus.FalseCall, human: ReviewStatus.ConfirmedDefect),
+            Pair(resultId: 4, ai: ReviewStatus.ConfirmedDefect, human: ReviewStatus.ConfirmedDefect),
+        ]);
+
+        Assert.Equal(new AiAgreementSummary(Compared: 4, Agreed: 2, AgreementRate: 0.5, AiDefectHumanFalseCall: 1, AiFalseCallHumanDefect: 1), summary);
+    }
+
+    [Fact]
+    public void 還沒複判的面板不算_沒有可比的時候一致率是null()
+    {
+        var summary = AiAgreement.Summarize([Pair(resultId: 1, ai: ReviewStatus.FalseCall, human: ReviewStatus.Pending)]);
+
+        Assert.Equal(0, summary.Compared);
+        Assert.Null(summary.AgreementRate);
+    }
+}

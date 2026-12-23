@@ -483,3 +483,6 @@ $RECYCLE.BIN/
 
 # 私人學習教材
 tutorial/
+
+# 本機直接跑 API 時，上傳的瑕疵影像預設存在這裡
+src/AoiTracker.Api/data/

@@ -1,4 +1,5 @@
 using AoiTracker.Domain;
+using AoiTracker.Domain.Images;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
@@ -11,6 +12,7 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
     public DbSet<InspectionResult> Results => Set<InspectionResult>();
     public DbSet<ReviewEvent> ReviewEvents => Set<ReviewEvent>();
     public DbSet<AppUser> Users => Set<AppUser>();
+    public DbSet<DefectImage> DefectImages => Set<DefectImage>();
 
     // Oracle TIMESTAMP、SQL Server datetime2 讀回來 Kind 是 Unspecified，JSON 會少掉結尾的 Z
     private static readonly ValueConverter<DateTime, DateTime> UtcConverter =
@@ -73,6 +75,28 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             e.Property(v => v.ReviewedAtUtc).HasConversion(UtcConverter);
             e.Property(v => v.Note).HasMaxLength(ReviewDecision.MaxNoteLength);
             e.HasOne<InspectionResult>().WithMany().HasForeignKey(v => v.ResultId);
+        });
+
+        modelBuilder.Entity<DefectImage>(e =>
+        {
+            e.ToTable("DEFECT_IMAGES");
+            e.Property(i => i.StorageKey).HasMaxLength(100);
+            e.Property(i => i.ContentType).HasMaxLength(50);
+            e.Property(i => i.Sha256).HasMaxLength(64);
+            e.Property(i => i.UploadedBy).HasMaxLength(50);
+            e.Property(i => i.UploadedAtUtc).HasConversion(UtcConverter);
+            e.Property(i => i.AiStatus).HasConversion<string>().HasMaxLength(20);
+            e.Property(i => i.AiVerdict).HasConversion<string>().HasMaxLength(20);
+            e.Property(i => i.AiDefectType).HasConversion<string>().HasMaxLength(20);
+            e.Property(i => i.AiReason).HasMaxLength(AiSuggestion.MaxReasonLength);
+            e.Property(i => i.AiModel).HasMaxLength(50);
+            e.Property(i => i.AiError).HasMaxLength(DefectImage.MaxErrorLength);
+            e.Property(i => i.AiAssessedAtUtc).HasConversion(NullableUtcConverter);
+            e.HasOne<InspectionResult>().WithMany().HasForeignKey(i => i.ResultId);
+
+            e.HasIndex(i => i.StorageKey).IsUnique();
+            // 同一片面板不重複存同一張圖；也是「列出這片面板的影像」用的索引
+            e.HasIndex(i => new { i.ResultId, i.Sha256 }).IsUnique();
         });
 
         modelBuilder.Entity<AppUser>(e =>

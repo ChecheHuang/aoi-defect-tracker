@@ -1,5 +1,5 @@
 // API 回傳 UTC，畫面顯示台灣時間
-import type { DefectType, ReviewStatus } from './api'
+import type { AiAssessmentStatus, DefectType, ReviewStatus } from './api'
 
 const TAIPEI = 'Asia/Taipei'
 
@@ -35,6 +35,19 @@ export const REVIEW_LABELS: Record<ReviewStatus, string> = {
   Pending: '待複判',
   ConfirmedDefect: '真不良',
   FalseCall: '誤判',
+}
+
+// AI 只會建議這兩種；「疑似」是提醒這是模型的看法
+export const AI_VERDICT_LABELS: Record<'ConfirmedDefect' | 'FalseCall', string> = {
+  ConfirmedDefect: '真不良',
+  FalseCall: '疑似誤判',
+}
+
+export const AI_STATUS_LABELS: Record<AiAssessmentStatus, string> = {
+  NotConfigured: '沒有設定視覺模型，沒有 AI 建議',
+  Pending: 'AI 初判處理中',
+  Succeeded: '已有 AI 建議',
+  Failed: 'AI 初判失敗',
 }
 
 export const DEFECT_LABELS: Record<DefectType, string> = {

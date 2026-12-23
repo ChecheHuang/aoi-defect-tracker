@@ -24,6 +24,12 @@ services:
       ConnectionStrings__Aoi: User Id=aoi;Password=${APP_USER_PASSWORD};Data Source=oracle:1521/FREEPDB1
       Database__MigrateOnStartup: "true"
       Auth__SigningKey: ${AUTH_SIGNING_KEY:?請在 .env 設定 AUTH_SIGNING_KEY（至少 32 個字元的隨機字串）}
+      # 瑕疵影像檔放在 volume，資料庫只存中繼資料
+      Images__RootPath: /data/images
+      # 沒設定也能啟動，只是影像沒有 AI 初判建議
+      Gemini__ApiKey: ${GEMINI_API_KEY:-}
+    volumes:
+      - image-data:/data/images
     ports:
       - "5080:8080"
     healthcheck:
@@ -47,3 +53,4 @@ services:
 
 volumes:
   oracle-data:
+  image-data:

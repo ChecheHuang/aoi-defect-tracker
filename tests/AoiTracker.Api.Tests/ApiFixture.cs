@@ -1,8 +1,11 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using AoiTracker.Api.Images;
 using DotNet.Testcontainers.Containers;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.MsSql;
 using Testcontainers.Oracle;
 
@@ -26,9 +29,17 @@ public sealed class ApiFixture : IAsyncLifetime
         _ => throw new InvalidOperationException($"{DatabaseVariable} 只能是 SqlServer 或 Oracle，目前是「{Provider}」"),
     };
 
+    public const string GeminiTestKey = "test-gemini-key";
+
     private WebApplicationFactory<Program>? _factory;
 
     public WebApplicationFactory<Program> Factory => _factory ?? throw new InvalidOperationException("尚未初始化");
+
+    /// <summary>假的 Gemini：測試不打真的 API，每個測試自己決定它要回什麼。</summary>
+    public FakeGeminiHandler Gemini { get; } = new();
+
+    /// <summary>影像檔放在這次測試專用的暫存資料夾，結束時刪掉。</summary>
+    public string ImageRoot { get; } = Path.Combine(Path.GetTempPath(), $"aoi-test-images-{Guid.NewGuid():N}");
 
     public async Task InitializeAsync()
     {
@@ -38,14 +49,17 @@ public sealed class ApiFixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("Database__MigrateOnStartup", "true");
         Environment.SetEnvironmentVariable("ConnectionStrings__Aoi", ((IDatabaseContainer)_database).GetConnectionString());
         Environment.SetEnvironmentVariable("Auth__SigningKey", "只給測試用的簽章金鑰-0123456789-abcdefghijklmnop");
-        _factory = new WebApplicationFactory<Program>();
+        Environment.SetEnvironmentVariable("Images__RootPath", ImageRoot);
+        Environment.SetEnvironmentVariable("Gemini__ApiKey", GeminiTestKey);
+        _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(host => host.ConfigureTestServices(services =>
+            services.AddHttpClient<GeminiImageAssessor>().ConfigurePrimaryHttpMessageHandler(() => Gemini)));
         _ = _factory.Server; // 觸發啟動與 migration
     }
 
     /// <summary>用示範帳號登入，回傳帶著 token 的 client。示範帳號的密碼是 demo-帳號。</summary>
-    public async Task<HttpClient> ClientAsAsync(string username)
+    public async Task<HttpClient> ClientAsAsync(string username, WebApplicationFactory<Program>? factory = null)
     {
-        var client = Factory.CreateClient();
+        var client = (factory ?? Factory).CreateClient();
         var login = await client.PostAsJsonAsync("/api/auth/login", new { username, password = $"demo-{username}" });
         login.EnsureSuccessStatusCode();
         var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
@@ -57,6 +71,7 @@ public sealed class ApiFixture : IAsyncLifetime
     {
         if (_factory is not null) await _factory.DisposeAsync();
         await _database.DisposeAsync();
+        if (Directory.Exists(ImageRoot)) Directory.Delete(ImageRoot, recursive: true);
     }
 }
 

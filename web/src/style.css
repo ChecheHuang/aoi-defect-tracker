@@ -80,7 +80,7 @@ th { background: #f9fafb; color: var(--muted); font-weight: 600; font-size: 12px
 .stats .ng { color: var(--ng); }
 
 .dialog {
-  position: fixed; inset: 0; margin: auto; width: min(440px, 92vw); border: 1px solid var(--border);
+  position: fixed; inset: 0; margin: auto; width: min(640px, 94vw); max-height: 92vh; border: 1px solid var(--border);
   border-radius: 10px; padding: 20px; box-shadow: 0 20px 50px rgb(0 0 0 / 0.2);
 }
 .dialog form { display: flex; flex-direction: column; gap: 12px; }
@@ -95,3 +95,20 @@ th { background: #f9fafb; color: var(--muted); font-weight: 600; font-size: 12px
 .login h2 { margin: 0; }
 .history { font-size: 13px; }
 .history caption { text-align: left; color: var(--muted); padding-bottom: 4px; }
+
+.images { display: flex; flex-direction: column; gap: 8px; }
+.images-head { display: flex; justify-content: space-between; align-items: center; }
+.upload { position: relative; overflow: hidden; }
+.upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.viewer { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.viewer img { width: 100%; max-height: 260px; object-fit: contain; background: #0f172a; border-radius: 6px; }
+.viewer figcaption { font-size: 12px; }
+.thumbs { display: flex; gap: 6px; list-style: none; padding: 0; margin: 0; flex-wrap: wrap; }
+.thumbs button { padding: 0; width: 72px; height: 54px; overflow: hidden; }
+.thumbs button.active { outline: 2px solid var(--primary); }
+.thumbs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ai { padding: 8px 12px; border-radius: 6px; background: #eef2f7; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
+.ai p { flex-basis: 100%; margin: 0; }
+.ai.Failed { background: #fee2e2; }
+.ai button { margin-top: 4px; }
+.ai-hint { margin: 0; padding: 8px 12px; border-left: 3px solid var(--primary); background: #eff6ff; }

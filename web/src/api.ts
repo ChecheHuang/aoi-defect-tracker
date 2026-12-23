@@ -45,6 +45,40 @@ export interface ReviewEvent {
   note: string | null
 }
 
+export type AiAssessmentStatus = 'NotConfigured' | 'Pending' | 'Succeeded' | 'Failed'
+
+// 視覺模型的初判建議。只是參考：不會改變複判狀態
+export interface AiSuggestion {
+  status: AiAssessmentStatus
+  verdict: 'ConfirmedDefect' | 'FalseCall' | null
+  defectType: DefectType | null
+  confidence: number | null
+  reason: string | null
+  model: string | null
+  error: string | null
+  assessedAtUtc: string | null
+}
+
+export interface DefectImage {
+  id: number
+  resultId: number
+  contentType: string
+  sizeBytes: number
+  sha256: string
+  uploadedBy: string
+  uploadedByName: string | null
+  uploadedAtUtc: string
+  ai: AiSuggestion
+}
+
+export interface AiAgreementSummary {
+  compared: number
+  agreed: number
+  agreementRate: number | null
+  aiDefectHumanFalseCall: number
+  aiFalseCallHumanDefect: number
+}
+
 export interface Paged<T> { items: T[]; total: number; page: number; pageSize: number }
 
 export interface YieldSummary {
@@ -138,6 +172,27 @@ export const reviewResult = ({ id, status, seenStatus, note }: { id: number; sta
   })
 
 export const getReviews = (id: number) => request<ReviewEvent[]>(`/api/results/${id}/reviews`)
+
+export const getImages = (resultId: number) => request<DefectImage[]>(`/api/results/${resultId}/images`)
+
+// 上傳後後端會等視覺模型回應（約數秒），回傳時已帶著 AI 建議或失敗原因
+export function uploadImage({ resultId, file }: { resultId: number; file: File }): Promise<DefectImage> {
+  const form = new FormData()
+  form.append('file', file)
+  return request(`/api/results/${resultId}/images`, { method: 'POST', body: form })
+}
+
+export const reassessImage = (imageId: number) =>
+  request<DefectImage>(`/api/images/${imageId}/assessment`, { method: 'POST' })
+
+// <img src> 不會帶 Authorization，所以先用 fetch 帶 token 抓回來，轉成 blob URL 給 img 用；用完要 revoke
+export async function fetchImageUrl(imageId: number): Promise<string> {
+  const response = await send(`/api/images/${imageId}/content`)
+  return URL.createObjectURL(await response.blob())
+}
+
+export const getAiAgreement = ({ from, to }: { from: string; to: string }) =>
+  request<AiAgreementSummary>(`/api/reports/ai-agreement?${toQueryString({ from, to })}`)
 
 export const getYield = ({ from, to, groupBy }: { from: string; to: string; groupBy: YieldGrouping }) =>
   request<YieldSummary[]>(`/api/reports/yield?${toQueryString({ from, to, groupBy })}`)

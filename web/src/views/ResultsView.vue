@@ -2,10 +2,11 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import {
   ApiError, DEFECT_TYPES, getMachines, getReviews, queryResults, reviewResult,
-  type AoiVerdict, type DefectType, type InspectionResult, type Machine, type Paged, type ReviewEvent, type ReviewStatus,
+  type AiSuggestion, type AoiVerdict, type DefectType, type InspectionResult, type Machine, type Paged, type ReviewEvent, type ReviewStatus,
 } from '../api'
 import DateRange from '../components/DateRange.vue'
-import { addDays, DEFECT_LABELS, formatTaipei, REVIEW_LABELS, taipeiToday } from '../format'
+import DefectImages from '../components/DefectImages.vue'
+import { addDays, AI_VERDICT_LABELS, DEFECT_LABELS, formatPercent, formatTaipei, REVIEW_LABELS, taipeiToday } from '../format'
 import { canImportAndReview } from '../session'
 
 const PAGE_SIZE = 50
@@ -29,6 +30,8 @@ const dialog = ref<HTMLDialogElement | null>(null)
 const reviewForm = reactive({ note: '' })
 const reviewError = ref('')
 const history = ref<ReviewEvent[]>([])
+// 影像元件回報的最新 AI 建議，放在複判按鈕旁邊對照；只是參考，按哪個由人決定
+const aiSuggestion = ref<AiSuggestion | null>(null)
 
 type Verdict = 'ConfirmedDefect' | 'FalseCall'
 const VERDICTS: Verdict[] = ['ConfirmedDefect', 'FalseCall']
@@ -40,7 +43,8 @@ const canSubmit = computed(() => !isRejudging.value || reviewForm.note.trim() !=
 
 const rowAction = (row: InspectionResult): string | null => {
   if (row.reviewStatus === 'NotRequired') return null
-  if (!canImportAndReview.value) return row.reviewStatus === 'Pending' ? null : '歷史'
+  // 檢視者也要能看瑕疵影像與 AI 建議，所以待複判的也能打開
+  if (!canImportAndReview.value) return '檢視'
   return row.reviewStatus === 'Pending' ? '複判' : '改判'
 }
 
@@ -85,6 +89,7 @@ async function openReview(row: InspectionResult) {
   reviewError.value = ''
   reviewForm.note = ''
   history.value = []
+  aiSuggestion.value = null
   try {
     history.value = await getReviews(row.id)
   } catch (e) {
@@ -193,6 +198,12 @@ onMounted(async () => {
             </tr>
           </tbody>
         </table>
+        <DefectImages :key="reviewing.id" :result-id="reviewing.id" :can-upload="canImportAndReview" @suggestion="aiSuggestion = $event" />
+        <p v-if="aiSuggestion" class="ai-hint">
+          AI 建議：<b>{{ AI_VERDICT_LABELS[aiSuggestion.verdict!] }}</b>
+          <template v-if="aiSuggestion.defectType">（疑似{{ DEFECT_LABELS[aiSuggestion.defectType] }}）</template>
+          ・信心 {{ formatPercent(aiSuggestion.confidence) }}。僅供參考，結果由複判人員決定。
+        </p>
         <label v-if="canImportAndReview">
           {{ isRejudging ? '改判理由（必填）' : '備註' }}
           <textarea v-model="reviewForm.note" maxlength="500" rows="2" :required="isRejudging" autofocus />

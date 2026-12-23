@@ -17,16 +17,18 @@ flowchart LR
     MES["MES / ERP"] --> API
     API -- "Database:Provider" --> Oracle[(Oracle)]
     API -- "Database:Provider" --> SQLServer[(SQL Server)]
+    API -- "瑕疵影像檔" --> Volume[("Docker volume")]
+    API -- "影像初判（選用）" --> Gemini["Gemini API"]
 ```
 
 專案分層，相依方向由外往內：
 
 | 專案 | 內容 |
 |---|---|
-| `AoiTracker.Domain` | CSV 驗證、良率計算、複判規則；純函式，不碰資料庫 |
-| `AoiTracker.Infrastructure` | EF Core 的 DbContext 與模型設定，與資料庫無關 |
+| `AoiTracker.Domain` | CSV 驗證、良率計算、複判規則、影像格式驗證、AI 回應解析與一致率；純函式，不碰資料庫 |
+| `AoiTracker.Infrastructure` | EF Core 的 DbContext 與模型設定（與資料庫無關）、影像檔儲存介面與檔案系統實作 |
 | `AoiTracker.Migrations.Oracle`／`.SqlServer` | 各 provider 自己的 migration 與套件 |
-| `AoiTracker.Api` | Controller、CSV 匯入、報表、Excel 匯出，依設定選 provider |
+| `AoiTracker.Api` | Controller、CSV 匯入、影像上傳與 Gemini 呼叫、報表、Excel 匯出，依設定選 provider |
 | `web/` | Vue 3 前端與 Nginx 設定 |
 
 ## 功能
@@ -37,7 +39,7 @@ flowchart LR
 
 要登入才能用，角色有兩種：
 
-| 角色 | 查詢、報表、匯出、看複判歷史 | 匯入 CSV、複判與改判 |
+| 角色 | 查詢、報表、匯出、看複判歷史與瑕疵影像 | 匯入 CSV、上傳瑕疵影像、複判與改判 |
 |---|:---:|:---:|
 | 檢視者（示範帳號 `viewer`） | ✓ | |
 | 品管人員（示範帳號 `qa`、`qa2`） | ✓ | ✓ |
@@ -47,6 +49,10 @@ flowchart LR
 | 登入 | 匯入（有問題的列會列出原因） | 改判（要填理由，歷史留在上方） |
 |---|---|---|
 | ![登入](docs/images/login.png) | ![匯入](docs/images/import.png) | ![改判](docs/images/results.png) |
+
+品管人員可以替 NG 面板上傳瑕疵影像（PNG 或 JPEG，上限 5 MB），上傳後系統請 Gemini 視覺模型給一個初判建議：疑似哪種缺陷、像真不良還是誤判、信心多少、為什麼。**AI 只給建議，不會改複判結果**：複判畫面上把建議放在按鈕旁邊對照，最後按哪個由人決定。建議與人的判定都留著，良率報表會算 AI 建議與人工複判的一致率。沒設定 `GEMINI_API_KEY` 時影像照樣能上傳、檢視，只是沒有建議；模型呼叫失敗會記下原因，可以按「重新初判」。
+
+![瑕疵影像與 AI 初判](docs/images/defect-image.png)
 
 ## 實作上的幾個決定
 
@@ -62,11 +68,15 @@ Oracle 的 `IN` 最多只能放 1000 個值，所以查重複資料時要分批�
 
 複判歷史另外存一張只增不改的表，結果那一列仍然只留「目前」的狀態：查詢與報表不必每次去算歷史，歷史表只在追查時讀。狀態更新與歷史新增在同一次 `SaveChanges`，也就是同一個交易，不會只成功一半。
 
+瑕疵影像檔放在 Docker volume，資料庫只存中繼資料（儲存鍵、大小、SHA-256、內容類型、上傳者、時間）。儲存只透過 `IImageStore` 介面，之後換成 S3 或 Azure Blob 只要換實作。格式看檔案開頭的簽章、不看檔名或瀏覽器給的 Content-Type；檔名由系統產生（年/月/隨機 GUID），完全不用上傳時的檔名，存檔前再檢查路徑一定落在根目錄底下。影像要登入才能看，回應帶 `X-Content-Type-Options: nosniff` 與 `Content-Security-Policy: sandbox`，就算有人塞了偽裝成圖片的網頁也不會被執行。
+
+Gemini 直接用 HTTP 呼叫 REST API，沒有另外裝 SDK，回應指定成 JSON schema，缺陷類型只能是系統既有的五種。模型的回應當成外部輸入處理：Domain 驗證格式，不合格就把這次初判記成失敗，不會變成 500，也不會讓上傳失敗。已經拿到建議的影像不再重跑，同一張圖的建議固定下來，一致率才有意義。
+
 授權預設全部要登入（fallback policy），要公開的端點才個別標記；新增端點時忘了標，結果是「要登入」而不是「變成公開」。
 
 ## 技術
 
-.NET 10、ASP.NET Core Web API、EF Core 10（Oracle 或 SQL Server，用設定切換）、Oracle Database 23ai Free／SQL Server 2022、ClosedXML、xUnit。前端是 Vue 3 + TypeScript + Vite，圖表用 ECharts。本機環境用 Docker Compose。
+.NET 10、ASP.NET Core Web API、EF Core 10（Oracle 或 SQL Server，用設定切換）、Oracle Database 23ai Free／SQL Server 2022、ClosedXML、xUnit，瑕疵影像初判用 Google Gemini（`gemini-3.5-flash-lite`，可用 `Gemini:Model` 換）。前端是 Vue 3 + TypeScript + Vite，圖表用 ECharts。本機環境用 Docker Compose。
 
 ## 執行
 
@@ -74,6 +84,7 @@ Oracle 的 `IN` 最多只能放 1000 個值，所以查重複資料時要分批�
 
 ```bash
 cp .env.example .env          # 把 change-me 都改掉：資料庫密碼，以及簽登入 token 用的 AUTH_SIGNING_KEY（至少 32 個字元）
+                              # 要 AI 初判的話再填 GEMINI_API_KEY（不填也能跑）
 docker compose up -d --build  # Oracle + API + 前端（Nginx），第一次會自動建資料表
 # 網頁:    http://localhost:8080（示範帳號 qa／demo-qa）
 # Swagger: http://localhost:5080/swagger
@@ -91,6 +102,12 @@ cd web && pnpm install && pnpm dev
 
 ```bash
 dotnet run scripts/GenerateSamples.cs -- samples 2026-12-13
+```
+
+`samples/images/` 有合成的面板瑕疵影像（刮痕、亮點、異物、Mura，另有一張沒有缺陷的模擬誤判），在複判視窗按「上傳影像」選一張就能看到 AI 建議。影像是用程式畫的灰階 PNG，不是真實產線照片：
+
+```bash
+dotnet run scripts/GenerateDefectImages.cs -- samples/images
 ```
 
 ## 換成 SQL Server
@@ -121,7 +138,7 @@ dotnet ef database update --project src/AoiTracker.Migrations.Oracle --startup-p
 dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 ```
 
-測試：`dotnet test`。`AoiTracker.Api.Tests` 用 Testcontainers 啟動真的資料庫容器，所以需要 Docker。預設用 SQL Server；設環境變數 `AOI_TEST_DATABASE=Oracle` 就改用 Oracle 跑同一套測試（第一次要下載約 6.5GB 的映像）。
+測試：`dotnet test`。`AoiTracker.Api.Tests` 用 Testcontainers 啟動真的資料庫容器，所以需要 Docker。預設用 SQL Server；設環境變數 `AOI_TEST_DATABASE=Oracle` 就改用 Oracle 跑同一套測試（第一次要下載約 6.5GB 的映像）。Gemini 在測試裡換成假的 HTTP handler，不會打真的 API。
 
 ## CI
 
@@ -149,6 +166,11 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 | GET | `/api/reports/yield` | 良率，`groupBy=Day` 或 `Machine` |
 | GET | `/api/reports/defects` | 缺陷分佈 |
 | GET | `/api/reports/yield.xlsx` | 匯出 Excel |
+| POST | `/api/results/{id}/images` | 上傳瑕疵影像（PNG／JPEG，上限 5 MB）並請 AI 初判；限品管人員；只限 NG 面板 |
+| GET | `/api/results/{id}/images` | 這一片的瑕疵影像與 AI 初判 |
+| GET | `/api/images/{id}/content` | 影像檔本身 |
+| POST | `/api/images/{id}/assessment` | 重新請 AI 初判（上次失敗或當時沒設定金鑰）；限品管人員 |
+| GET | `/api/reports/ai-agreement` | AI 建議與人工複判的一致率 |
 | GET | `/api/machines` | 機台清單 |
 | GET | `/healthz/live`、`/healthz/ready` | 健康檢查（ready 會確認資料庫），不用登入 |
 
@@ -156,4 +178,4 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 
 ## 還沒做
 
-接公司的單一登入（現在是示範帳號）、帳號管理畫面、瑕疵影像、部署到雲端。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。
+接公司的單一登入（現在是示範帳號）、帳號管理畫面、部署到雲端。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。
