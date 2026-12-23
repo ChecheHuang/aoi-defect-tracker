@@ -242,14 +242,16 @@ namespace AoiTracker.Migrations.Oracle
 
                     b.HasIndex("BatchId");
 
-                    b.HasIndex("InspectedAtUtc");
-
                     b.HasIndex("MachineId");
-
-                    b.HasIndex("ReviewStatus");
 
                     b.HasIndex("PanelSerial", "InspectedAtUtc", "MachineId")
                         .IsUnique();
+
+                    b.HasIndex("ReviewStatus", "AoiVerdict", "InspectedAtUtc", "Id")
+                        .HasDatabaseName("IX_INSPECTION_RESULTS_ReviewQueue");
+
+                    b.HasIndex("InspectedAtUtc", "Id", "MachineId", "AoiVerdict", "DefectType", "ReviewStatus")
+                        .HasDatabaseName("IX_INSPECTION_RESULTS_TimeRange");
 
                     b.ToTable("INSPECTION_RESULTS", (string)null);
                 });

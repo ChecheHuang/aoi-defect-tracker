@@ -49,7 +49,9 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
         var total = await query.CountAsync(ct);
         var items = await query
             .OrderByDescending(r => r.InspectedAtUtc)
-            .ThenBy(r => r.Id)
+            // 同一秒的兩片用 Id 決定先後，分頁才穩定。方向要跟檢測時間一樣是遞減：
+            // 索引裡是（時間, Id）由小到大，整個倒著讀剛好就是這個順序，資料庫讀到第 N 頁就能停，不必先把整段範圍排序
+            .ThenByDescending(r => r.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .Select(r => new ResultDto(

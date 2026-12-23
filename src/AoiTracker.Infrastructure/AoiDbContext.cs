@@ -62,8 +62,16 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
 
             // 擋重複匯入
             e.HasIndex(r => new { r.PanelSerial, r.InspectedAtUtc, r.MachineId }).IsUnique();
-            e.HasIndex(r => r.InspectedAtUtc);
-            e.HasIndex(r => r.ReviewStatus);
+            // 以下兩個索引的依據與量測數字見 docs/design.md〈資料庫效能〉。
+            // 時間範圍查詢：開頭的（時間, Id）跟清單的排序一致，分頁取到第 N 筆就停；
+            // 後面帶著報表 GROUP BY 與清單篩選用到的欄位（covering），報表只讀索引、不回資料表。
+            // 原本單獨的時間索引能做的它都能做，所以拿掉那個
+            e.HasIndex(r => new { r.InspectedAtUtc, r.Id, r.MachineId, r.AoiVerdict, r.DefectType, r.ReviewStatus })
+                .HasDatabaseName("IX_INSPECTION_RESULTS_TimeRange");
+            // 清單預設畫面「NG、待複判、依時間新到舊」：篩選與排序都在索引裡，筆數只數索引、分頁讀 50 筆就停。
+            // 取代原本只有 ReviewStatus 的索引
+            e.HasIndex(r => new { r.ReviewStatus, r.AoiVerdict, r.InspectedAtUtc, r.Id })
+                .HasDatabaseName("IX_INSPECTION_RESULTS_ReviewQueue");
         });
 
         modelBuilder.Entity<ReviewEvent>(e =>

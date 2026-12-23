@@ -1,0 +1,68 @@
+# 效能量測專用的一次性環境：獨立的 compose project（aoi-perf），埠號跟正式那組錯開，可以同時存在。
+# 資料庫不掛具名 volume，量完用 down -v 整個清掉。步驟見 scripts/perf/README.md
+name: aoi-perf
+
+services:
+  oracle:
+    image: gvenzl/oracle-free:23-slim-faststart
+    environment:
+      ORACLE_PASSWORD: ${PERF_DB_PASSWORD:?請設定 PERF_DB_PASSWORD（只給這個暫時環境用）}
+      APP_USER: aoi
+      APP_USER_PASSWORD: ${PERF_DB_PASSWORD}
+    ports:
+      - "1522:1521"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  api-oracle:
+    build:
+      context: ../..
+      dockerfile: src/AoiTracker.Api/Dockerfile
+    environment:
+      ConnectionStrings__Aoi: User Id=aoi;Password=${PERF_DB_PASSWORD};Data Source=oracle:1521/FREEPDB1
+      # schema 由 dotnet ef database update 指定到某個 migration，才能量「加索引前」與「加索引後」
+      Database__MigrateOnStartup: "false"
+      Auth__SigningKey: perf-only-signing-key-0123456789abcdefghij
+      # 每個 SQL 指令與它在資料庫花的毫秒數都寫進 log
+      Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Information
+    ports:
+      - "5081:8080"
+    depends_on:
+      oracle:
+        condition: service_healthy
+
+  mssql:
+    profiles: [sqlserver]
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${PERF_DB_PASSWORD}
+    ports:
+      - "1434:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  api-sqlserver:
+    profiles: [sqlserver]
+    build:
+      context: ../..
+      dockerfile: src/AoiTracker.Api/Dockerfile
+    environment:
+      Database__Provider: SqlServer
+      ConnectionStrings__Aoi: Server=mssql;Database=aoi;User Id=sa;Password=${PERF_DB_PASSWORD};TrustServerCertificate=True
+      Database__MigrateOnStartup: "false"
+      Auth__SigningKey: perf-only-signing-key-0123456789abcdefghij
+      Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Information
+    ports:
+      - "5082:8080"
+    depends_on:
+      mssql:
+        condition: service_healthy
