@@ -54,9 +54,9 @@ CSV 驗證、良率計算和複判規則放在 `AoiTracker.Domain`，這一層�
 
 時間在資料庫裡一律存 UTC。CSV 的時間是產線的台灣時間，匯入時轉換；報表依日統計時用台灣日期分組，不然台灣凌晨 0 到 8 點的資料會被算到前一天。
 
-報表在資料庫裡彙總：依（台灣日期、機台、判定、缺陷、複判狀態）`GROUP BY` 計數，只傳回幾十列，良率公式再交給 Domain 計算。最早的版本是把每片面板的明細都拉回 API 再算，一週一萬片還好，產線一天幾十萬片時，記憶體和傳輸量都會跟著漲。台灣日期在 SQL 裡算，EF Core 會翻成 `TRUNC("InspectedAtUtc" + NUMTODSINTERVAL(8, 'HOUR'))`。
+報表在資料庫裡彙總：依（台灣日期、機台、判定、缺陷、複判狀態）`GROUP BY` 計數，只傳回幾十列，良率公式再交給 Domain 計算。最早的版本是把每片面板的明細都拉回 API 再算，一週一萬片還好，產線一天幾十萬片時，記憶體和傳輸量都會跟著漲。台灣日期在 SQL 裡算，EF Core 在 Oracle 實際產生的是 `TRUNC("i"."InspectedAtUtc" + NUMTODSINTERVAL(CAST(8.0E0d AS BINARY_DOUBLE),'HOUR'))`。
 
-Oracle 有兩個地方要另外處理。`IN` 最多只能放 1000 個值，所以查重複資料時要分批；`TIMESTAMP` 讀回來不帶時區，要用 EF Core 的 ValueConverter 補上 UTC，不然 API 回傳的時間會少掉結尾的 `Z`。
+Oracle 的 `IN` 最多只能放 1000 個值，所以查重複資料時要分批。另外，Oracle 的 `TIMESTAMP` 與 SQL Server 的 `datetime2` 讀回來都不帶時區（`DateTimeKind.Unspecified`），要用 EF Core 的 ValueConverter 補上 UTC，不然 API 回傳的時間會少掉結尾的 `Z`。
 
 兩個品保人員可能同時打開同一片 NG 複判，這裡有兩道檢查。第一道：前端送出時帶上「我畫面上看到的狀態」（`seenStatus`），後端發現跟資料庫現況不同就回 409。這是開放改判之後才需要的——以前「只有待複判才能判」會順便擋掉後送出的人，現在不擋的話，他只要填了理由，就會在不知情的情況下把前一個人的判斷改掉。第二道：`ReviewStatus` 設成 EF Core 的併發權杖，UPDATE 會多帶 `WHERE "ReviewStatus" = 讀出來時的值`，擋的是「讀出來檢查完、還沒寫回去」那一小段時間。兩種情況都回 409 請他重新查詢。用樂觀鎖而不是 `SELECT ... FOR UPDATE`，是因為同一片被兩個人同時複判的機率很低，不值得每次都鎖列。
 

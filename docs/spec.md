@@ -89,7 +89,7 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 | F4 | 人工複判 | `PATCH /api/results/{id}/review`（body：status、seenStatus、note）；複判人員取登入身分；已複判的可以改判但要填理由，每次都寫一筆歷史（`GET /api/results/{id}/reviews`） |
 | F5 | 良率統計 | `GET /api/reports/yield?from&to&groupBy=day\|machine` |
 | F6 | 缺陷分佈 | `GET /api/reports/defects?from&to&machine` |
-| F7 | 匯出 Excel | `GET /api/reports/yield.xlsx?from&to` → 兩個工作表：良率、缺陷分佈 |
+| F7 | 匯出 Excel | `GET /api/reports/yield.xlsx?from&to` → 三個工作表：良率-依日、良率-依機台、缺陷分佈 |
 | F8 | 機台清單 | `GET /api/machines` |
 
 所有 API 由 Swagger（OpenAPI）文件呈現。錯誤統一回傳 RFC 7807 Problem Details。

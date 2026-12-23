@@ -49,7 +49,7 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             // 存字串，直接查表比較好讀
             e.Property(r => r.AoiVerdict).HasConversion<string>().HasMaxLength(10);
             e.Property(r => r.DefectType).HasConversion<string>().HasMaxLength(20);
-            // 併發控制：UPDATE 會帶上 WHERE REVIEW_STATUS = 讀出來時的值。
+            // 併發控制：UPDATE 會帶上 WHERE "ReviewStatus" = 讀出來時的值。
             // 兩個人同時複判同一片時，後送出的那位更新不到任何列，EF 會丟 DbUpdateConcurrencyException
             e.Property(r => r.ReviewStatus).HasConversion<string>().HasMaxLength(20).IsConcurrencyToken();
             e.Property(r => r.ReviewedBy).HasMaxLength(50);
