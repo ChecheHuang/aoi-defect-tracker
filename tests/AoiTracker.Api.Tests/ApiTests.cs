@@ -58,6 +58,26 @@ public sealed class ApiTests(ApiFixture fixture)
     }
 
     [Fact]
+    public async Task 多人同時匯入同一份檔案_只有一份寫入_其餘回409或全部算重複()
+    {
+        const int RowCount = 400;
+        const int Uploads = 6;
+        var rows = Enumerable.Range(0, RowCount)
+            .Select(i => $"AOI-01,P-CON-{i},{{d}}T10:{i / 60:00}:{i % 60:00},OK,")
+            .ToArray();
+        var csv = Csv("2026-11-07", rows);
+
+        var responses = await Task.WhenAll(
+            Enumerable.Range(0, Uploads).Select(_ => Client.PostAsync("/api/batches", CsvForm("c.csv", csv))));
+
+        Assert.All(responses, r => Assert.Contains(r.StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.Conflict }));
+        var accepted = await Task.WhenAll(responses.Where(r => r.IsSuccessStatusCode).Select(ReadJson));
+        Assert.Equal(RowCount, accepted.Sum(a => a.GetProperty("accepted").GetInt32()));
+        var page = await ReadJson(await Client.GetAsync("/api/results?from=2026-11-07&to=2026-11-07&pageSize=1"));
+        Assert.Equal(RowCount, page.GetProperty("total").GetInt32());
+    }
+
+    [Fact]
     public async Task 錯誤列略過並回報_其餘照常匯入()
     {
         var csv = Csv("2026-11-03",
@@ -130,12 +150,28 @@ public sealed class ApiTests(ApiFixture fixture)
             "AOI-01,P-RPT-4,{d}T10:00:03,NG,Mura");
         await Client.PostAsync("/api/batches", CsvForm("r.csv", csv));
 
-        var rows = await ReadJson(await Client.GetAsync("/api/reports/yield?from=2026-11-06&to=2026-11-06&groupBy=machine"));
+        var before = await Aoi01Yield();
+        var pending = await ReadJson(await Client.GetAsync("/api/results?from=2026-11-06&to=2026-11-06&reviewStatus=Pending"));
+        var ngId = pending.GetProperty("items").EnumerateArray()
+            .Single(i => i.GetProperty("panelSerial").GetString() == "P-RPT-4")
+            .GetProperty("id").GetInt64();
+        await Review(ngId, status: "FalseCall");
+        var after = await Aoi01Yield();
 
-        var aoi01 = rows.EnumerateArray().Single(r => r.GetProperty("group").GetString() == "AOI-01");
-        Assert.Equal(4, aoi01.GetProperty("total").GetInt32());
-        Assert.Equal(3, aoi01.GetProperty("aoiOk").GetInt32());
-        Assert.Equal(1, aoi01.GetProperty("pending").GetInt32());
+        Assert.Equal(4, before.GetProperty("total").GetInt32());
+        Assert.Equal(3, before.GetProperty("aoiOk").GetInt32());
+        Assert.Equal(1, before.GetProperty("pending").GetInt32());
+        // 還沒複判的 NG 先算不良：3/4；判成誤判後算良品：4/4。AOI 良率不受複判影響
+        Assert.Equal(0.75, before.GetProperty("actualYield").GetDouble());
+        Assert.Equal(1.0, after.GetProperty("actualYield").GetDouble());
+        Assert.Equal(0.75, after.GetProperty("aoiYield").GetDouble());
+        Assert.Equal(0, after.GetProperty("pending").GetInt32());
+    }
+
+    private async Task<JsonElement> Aoi01Yield()
+    {
+        var rows = await ReadJson(await Client.GetAsync("/api/reports/yield?from=2026-11-06&to=2026-11-06&groupBy=machine"));
+        return rows.EnumerateArray().Single(r => r.GetProperty("group").GetString() == "AOI-01");
     }
 
     [Fact]

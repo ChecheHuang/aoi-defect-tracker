@@ -7,6 +7,9 @@ namespace AoiTracker.Api.Imports;
 
 public sealed record ImportResult(int BatchId, string FileName, int TotalRows, int Accepted, int Duplicates, IReadOnlyList<RowError> Errors);
 
+/// <summary>要寫入的列在檢查之後、寫入之前被別的匯入搶先寫進去了。</summary>
+public sealed class ImportConflictException() : Exception("這批資料剛被其他人匯入，請重新上傳，已存在的列會自動略過");
+
 public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
 {
     public async Task<ImportResult> ImportAsync(string fileName, string content, CancellationToken ct)
@@ -33,11 +36,24 @@ public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
         };
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        db.Batches.Add(batch);
-        await db.SaveChangesAsync(ct);
-        db.Results.AddRange(newRows.Select(r => ToEntity(row: r, batchId: batch.Id, machineId: machineIds[r.MachineCode])));
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+        try
+        {
+            db.Batches.Add(batch);
+            await db.SaveChangesAsync(ct);
+            db.Results.AddRange(newRows.Select(r => ToEntity(row: r, batchId: batch.Id, machineId: machineIds[r.MachineCode])));
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            // 「先查有沒有、再寫入」之間沒有鎖，兩份內容重疊的檔案同時匯入時，後寫的那份會被唯一索引擋下。
+            // 各家資料庫的錯誤碼不同，所以不看錯誤碼，改成回頭再查一次：真的已經有人寫入才算衝突
+            await tx.RollbackAsync(ct);
+            db.ChangeTracker.Clear();
+            var takenMeanwhile = await ExistingKeysAsync(rows: newRows, machineIds: machineIds, ct: ct);
+            if (!newRows.Any(r => takenMeanwhile.Contains((machineIds[r.MachineCode], r.PanelSerial, r.InspectedAtUtc)))) throw;
+            throw new ImportConflictException();
+        }
 
         return new ImportResult(
             BatchId: batch.Id,

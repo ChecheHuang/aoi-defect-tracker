@@ -37,7 +37,7 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
 
 var app = builder.Build();
 
-// DomainException 是使用者輸入違反規則，回 400；同一片被別人搶先複判回 409；其他回 500
+// DomainException 是使用者輸入違反規則，回 400；同一片被別人搶先複判、同一批資料被別人搶先匯入回 409；其他回 500
 app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 {
     var error = context.Features.Get<IExceptionHandlerFeature>()?.Error;
@@ -45,6 +45,7 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
     {
         DomainException => (StatusCodes.Status400BadRequest, error.Message),
         DbUpdateConcurrencyException => (StatusCodes.Status409Conflict, "這片面板剛被其他人複判過，請重新查詢"),
+        ImportConflictException => (StatusCodes.Status409Conflict, error.Message),
         _ => (StatusCodes.Status500InternalServerError, "伺服器發生未預期的錯誤"),
     };
     context.Response.StatusCode = status;

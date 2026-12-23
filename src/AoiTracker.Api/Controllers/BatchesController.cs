@@ -20,6 +20,7 @@ public class BatchesController(AoiDbContext db, CsvImporter importer) : Controll
     [RequestSizeLimit(MaxFileBytes)]
     [ProducesResponseType<ImportResult>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ImportResult>> Import(IFormFile file, CancellationToken ct)
     {
         if (file.Length == 0)
