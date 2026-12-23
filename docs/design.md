@@ -23,7 +23,7 @@ AOI 機台每檢測完一批面板輸出一份 CSV。品保人員要把它匯入
 | `AoiTracker.Migrations.*` | 各 provider 的 migration | — |
 | `AoiTracker.Api` | Controller、匯入編排、報表查詢、Excel | HTTP＋資料庫 |
 
-好處是規則類的測試（18 個）不用資料庫也不用 mock；需要真資料庫的行為（11 個整合測試）用 Testcontainers 起真的 SQL Server。
+好處是規則類的測試（18 個）不用資料庫也不用 mock；需要真資料庫的行為（12 個整合測試）用 Testcontainers 起真的資料庫，SQL Server 與 Oracle 各跑一次。
 
 ## 主要設計決定
 
@@ -42,8 +42,8 @@ AOI 機台每檢測完一批面板輸出一份 CSV。品保人員要把它匯入
 
 ## 驗證方式
 
-- `dotnet test`：Domain 18 個單元測試、API 11 個整合測試（Testcontainers 起 SQL Server），共 29 個。
-- CI：build＋全部測試；另一個 job 用 SQL Server 服務容器套 migration、匯入範例 CSV 並查報表。
+- `dotnet test`：Domain 18 個單元測試、API 12 個整合測試，共 30 個。整合測試預設起 SQL Server，`AOI_TEST_DATABASE=Oracle` 改起 Oracle；同一套測試兩邊都要過，才敢說「兩種資料庫都支援」。
+- CI：build＋全部測試（兩種資料庫各一次）；另一個 job 用 SQL Server 服務容器套 migration、匯入範例 CSV 並查報表。
 - 手動實跑：Oracle 與 SQL Server 兩組 compose 各自匯入 7 天範例 CSV。兩邊每台機台的總片數與良率數字相同；重複匯入同一份檔案回報 1500 筆重複、0 筆新增；`samples/aoi-with-errors.csv` 回報正確的行號與原因。
 
 ## 已知限制

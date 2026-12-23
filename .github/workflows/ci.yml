@@ -6,8 +6,15 @@ on:
   pull_request:
 
 jobs:
+  # 同一套測試在兩種資料庫各跑一次：整合測試用 Testcontainers 起真的資料庫容器
   dotnet:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [SqlServer, Oracle]
+    env:
+      AOI_TEST_DATABASE: ${{ matrix.database }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4

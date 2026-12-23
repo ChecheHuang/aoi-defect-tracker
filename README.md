@@ -107,7 +107,7 @@ dotnet ef database update --project src/AoiTracker.Migrations.Oracle --startup-p
 dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 ```
 
-測試：`dotnet test`。`AoiTracker.Api.Tests` 用 Testcontainers 啟動真的 SQL Server 容器，所以需要 Docker。
+測試：`dotnet test`。`AoiTracker.Api.Tests` 用 Testcontainers 啟動真的資料庫容器，所以需要 Docker。預設用 SQL Server；設環境變數 `AOI_TEST_DATABASE=Oracle` 就改用 Oracle 跑同一套測試（第一次要下載約 6.5GB 的映像）。
 
 ## CI
 
@@ -115,7 +115,7 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 
 | Job | 做什麼 |
 |---|---|
-| `dotnet` | build、跑全部測試（含 SQL Server 整合測試） |
+| `dotnet` | build、跑全部測試；整合測試在 SQL Server 與 Oracle 各跑一次 |
 | `sqlserver` | 啟動 SQL Server 服務容器，套 migration，匯入範例 CSV 並查報表 |
 | `docker-image` | 建置 API 與前端 image；push 到 main 時推到 `ghcr.io` |
 
