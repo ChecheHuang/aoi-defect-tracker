@@ -118,6 +118,28 @@ export interface AiEvaluationReport {
   minSampleForRate: number
 }
 
+export type AlertRule = 'LowActualYield' | 'FalseCallRateSpike'
+export type AlertDeliveryStatus = 'Pending' | 'Delivered' | 'Failed'
+
+export interface YieldAlert {
+  id: number
+  rule: AlertRule
+  machineCode: string
+  taiwanDate: string
+  observed: number
+  threshold: number
+  sampleSize: number
+  message: string
+  createdAtUtc: string
+  deliveryStatus: AlertDeliveryStatus
+  attempts: number
+  lastError: string | null
+  deliveredAtUtc: string | null
+}
+
+// enabled：有沒有設定 webhook；沒設定時不評估也不記錄告警
+export interface AlertList { enabled: boolean; items: YieldAlert[] }
+
 export interface Paged<T> { items: T[]; total: number; page: number; pageSize: number }
 
 export interface YieldSummary {
@@ -243,6 +265,8 @@ export const getAiAgreement = ({ from, to }: { from: string; to: string }) =>
 
 export const getAiEvaluation = ({ from, to }: { from: string; to: string }) =>
   request<AiEvaluationReport>(`/api/reports/ai-evaluation?${toQueryString({ from, to })}`)
+
+export const getAlerts = () => request<AlertList>('/api/alerts?limit=20')
 
 export const getYield = ({ from, to, groupBy }: { from: string; to: string; groupBy: YieldGrouping }) =>
   request<YieldSummary[]>(`/api/reports/yield?${toQueryString({ from, to, groupBy })}`)

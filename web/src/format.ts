@@ -1,5 +1,5 @@
 // API 回傳 UTC，畫面顯示台灣時間
-import type { AiAssessmentStatus, BatchSource, DefectType, ReviewStatus } from './api'
+import type { AiAssessmentStatus, AlertDeliveryStatus, AlertRule, BatchSource, DefectType, ReviewStatus } from './api'
 
 const TAIPEI = 'Asia/Taipei'
 
@@ -55,6 +55,17 @@ export const AI_STATUS_LABELS: Record<AiAssessmentStatus, string> = {
   Processing: 'AI 初判處理中',
   Succeeded: '已有 AI 建議',
   Failed: 'AI 初判失敗',
+}
+
+export const ALERT_RULE_LABELS: Record<AlertRule, string> = {
+  LowActualYield: '實際良率過低',
+  FalseCallRateSpike: '誤判率突然升高',
+}
+
+export const ALERT_DELIVERY_LABELS: Record<AlertDeliveryStatus, string> = {
+  Pending: '等待送出／重試中',
+  Delivered: '已送出',
+  Failed: '送出失敗（已放棄）',
 }
 
 export const BATCH_SOURCE_LABELS: Record<BatchSource, string> = {

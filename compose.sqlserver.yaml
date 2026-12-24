@@ -31,6 +31,8 @@ services:
       Gemini__ApiKey: ${GEMINI_API_KEY:-}
       # 機台自動匯入的收件夾：CSV 與瑕疵影像丟進來就會被匯入，處理完搬到 processed／failed
       Inbox__Path: /data/inbox
+      # 良率異常告警的 incoming webhook（Slack、Discord 的 /slack、Teams…）；沒設定就停用告警
+      Alerts__WebhookUrl: ${ALERT_WEBHOOK_URL:-}
     volumes:
       - image-data:/data/images
       - inbox-data:/data/inbox
@@ -54,6 +56,15 @@ services:
     depends_on:
       api:
         condition: service_healthy
+
+  # 示範告警用的假 webhook 接收端：只在 --profile webhook-demo 時啟動，把收到的通知印在 log，不送到外部服務。
+  # 用法見 README〈良率告警〉：ALERT_WEBHOOK_URL=http://webhook-receiver:8080/aoi
+  webhook-receiver:
+    image: python:3.13-alpine
+    profiles: [webhook-demo]
+    command: ["python", "-u", "/app/webhook-receiver.py"]
+    volumes:
+      - ./scripts/webhook-receiver.py:/app/webhook-receiver.py:ro
 
 volumes:
   mssql-data:

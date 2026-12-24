@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using AoiTracker.Api.Alerts;
 using AoiTracker.Api.Auth;
 using AoiTracker.Api.Background;
 using AoiTracker.Api.Images;
@@ -51,6 +52,18 @@ builder.Services.AddOptions<InboxOptions>()
     .ValidateOnStart();
 builder.Services.AddScoped<InboxProcessor>();
 builder.Services.AddHostedService<InboxWorker>();
+
+// 良率異常告警：匯入與複判後評估、寫進 YIELD_ALERTS，背景 worker 用 webhook 送出。Alerts:WebhookUrl 沒設定就停用
+builder.Services.AddOptions<AlertOptions>()
+    .Bind(builder.Configuration.GetSection(AlertOptions.Section))
+    .Validate(o => o.HasValidWebhookUrl, "Alerts:WebhookUrl 必須是 http 或 https 開頭的完整網址")
+    .Validate(o => o.ThresholdProblems().Count == 0, "Alerts 的門檻設定不合理：良率門檻與誤判率增幅要介於 0 與 1，片數要是正整數，基準天數 1～90")
+    .ValidateOnStart();
+builder.Services.AddSingleton<AlertSignal>();
+builder.Services.AddScoped<YieldAlertService>();
+builder.Services.AddScoped<AlertDispatcher>();
+builder.Services.AddHttpClient<WebhookSender>(client => client.Timeout = WebhookSender.Timeout);
+builder.Services.AddHostedService<AlertWorker>();
 
 var signingKey = TokenIssuer.CreateKey(builder.Configuration["Auth:SigningKey"]);
 builder.Services.AddSingleton(signingKey);

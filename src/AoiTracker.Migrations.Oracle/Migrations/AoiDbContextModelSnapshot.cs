@@ -22,6 +22,77 @@ namespace AoiTracker.Migrations.Oracle
 
             OracleModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("AoiTracker.Domain.Alerts.YieldAlert", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("NUMBER(19)");
+
+                    OraclePropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("Attempts")
+                        .IsConcurrencyToken()
+                        .HasColumnType("NUMBER(10)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TIMESTAMP(7)");
+
+                    b.Property<DateTime?>("DeliveredAtUtc")
+                        .HasColumnType("TIMESTAMP(7)");
+
+                    b.Property<string>("DeliveryStatus")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(500)
+                        .HasColumnType("NVARCHAR2(500)");
+
+                    b.Property<string>("MachineCode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("NVARCHAR2(500)");
+
+                    b.Property<DateTime>("NextAttemptAtUtc")
+                        .HasColumnType("TIMESTAMP(7)");
+
+                    b.Property<double>("Observed")
+                        .HasColumnType("BINARY_DOUBLE");
+
+                    b.Property<string>("Rule")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("NVARCHAR2(30)");
+
+                    b.Property<int>("SampleSize")
+                        .HasColumnType("NUMBER(10)");
+
+                    b.Property<string>("TaiwanDate")
+                        .IsRequired()
+                        .HasColumnType("NVARCHAR2(10)");
+
+                    b.Property<double>("Threshold")
+                        .HasColumnType("BINARY_DOUBLE");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAtUtc");
+
+                    b.HasIndex("DeliveryStatus", "NextAttemptAtUtc")
+                        .HasDatabaseName("IX_YIELD_ALERTS_Outbox");
+
+                    b.HasIndex("Rule", "MachineCode", "TaiwanDate")
+                        .IsUnique();
+
+                    b.ToTable("YIELD_ALERTS", (string)null);
+                });
+
             modelBuilder.Entity("AoiTracker.Domain.AppUser", b =>
                 {
                     b.Property<int>("Id")

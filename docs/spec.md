@@ -77,10 +77,27 @@
 
 影像檔本身放在檔案儲存（Docker volume），不進資料庫。
 
+### YieldAlert（良率告警事件）
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| Id | long | PK |
+| Rule | enum | `LowActualYield`（實際良率過低）／`FalseCallRateSpike`（誤判率突然升高） |
+| MachineCode／TaiwanDate | string(20)／date | 哪台機台、哪個台灣日期；`(Rule, MachineCode, TaiwanDate)` 唯一，同一事件只記一次 |
+| Observed／Threshold／SampleSize | double／double／int | 觀察到的值、門檻、片數（誤判率規則是已複判片數） |
+| Message | string(500) | 送出的文字 |
+| CreatedAt | DateTime | 建立時間（UTC） |
+| DeliveryStatus | enum | `Pending`／`Delivered`／`Failed`（5 次都失敗後放棄） |
+| Attempts、NextAttemptAt、LastError、DeliveredAt | | 送了幾次（併發權杖）、下次什麼時候送、最後一次失敗原因、送成功的時間 |
+
 ### 良率定義
 - **AOI 良率** = AOI 判 OK 片數 ÷ 總片數
 - **實際良率** = （AOI 判 OK＋複判為誤判）÷ 總片數；尚未複判的 NG 片暫時算不良
 - **誤判率** = 誤判片數 ÷ 已複判的 NG 片數
+
+### 告警規則（預設門檻，設定 `Alerts:*`）
+- **實際良率過低**：某機台某台灣日期至少 100 片，實際良率 < 92%。
+- **誤判率突然升高**：某機台某日與前 7 天（不含當天）都至少 10 片已複判，當天誤判率 − 前 7 天誤判率 ≥ 30 個百分點。
+- 匯入完成後（網頁上傳與自動匯入）與複判後評估有變動的機台日；`Alerts:WebhookUrl` 沒設定就停用。
 
 ## 4. CSV 格式
 
@@ -117,12 +134,14 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 
 | F11 | 機台自動匯入 | 沒有 API：`Inbox:Path` 指定的資料夾裡，寫完的 `*.csv` 走 F1 同一套匯入，`{面板序號}[_任意].png／.jpg` 接到該序號最近一次判 NG 的面板並排進 AI 初判；處理完搬到 `processed/`（整份用不了的到 `failed/`），旁邊寫 `*.report.txt`；匯入紀錄的 Source 是 `Inbox` |
 
+| F13 | 良率告警 | `GET /api/alerts?limit` → `{ enabled, items }`，最近的告警與送出狀態。通知以 `POST {"text": "..."}` 送到 `Alerts:WebhookUrl`，失敗重試（30 秒起加倍、最多 5 次） |
+
 所有 API 由 Swagger（OpenAPI）文件呈現。錯誤統一回傳 RFC 7807 Problem Details。
 
 ### 前端（Vue 3）畫面
 1. **匯入頁**：拖放 CSV → 顯示匯入結果與錯誤列；匯入紀錄標明來源（網頁上傳／自動匯入）。
 2. **不良品清單**：篩選列＋表格＋分頁；點一筆可複判。複判視窗可上傳、檢視瑕疵影像，顯示 AI 初判的狀態（排隊中、處理中、成功、失敗，有未完成的每 3 秒重抓），並在按鈕旁顯示 AI 初判建議。
-3. **報表頁**：日期區間、良率折線圖、缺陷分佈長條圖、AI 建議與人工複判一致率、AI 初判評估（混淆矩陣表、信心門檻表與片數長條圖；樣本少時只顯示片數）、匯出 Excel 按鈕。
+3. **報表頁**：日期區間、良率折線圖、缺陷分佈長條圖、AI 建議與人工複判一致率、AI 初判評估（混淆矩陣表、信心門檻表與片數長條圖；樣本少時只顯示片數）、最近的良率告警（規則、內容、送出狀態與次數）、匯出 Excel 按鈕。
 
 ## 6. 技術與架構
 

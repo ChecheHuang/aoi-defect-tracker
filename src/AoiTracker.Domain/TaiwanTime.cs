@@ -17,6 +17,9 @@ public static class TaiwanTime
     public static DateTime ToUtc(DateTime taiwanLocal) =>
         DateTime.SpecifyKind(taiwanLocal - Offset, DateTimeKind.Utc);
 
+    /// <summary>UTC 時間落在台灣的哪一天。</summary>
+    public static DateOnly DateOf(DateTime utc) => DateOnly.FromDateTime(utc + Offset);
+
     public static DateTime StartOfDayUtc(DateOnly taiwanDate) => ToUtc(taiwanDate.ToDateTime(TimeOnly.MinValue));
 
     // 回傳 [Start, End)，End 是 to 隔天的 0 點

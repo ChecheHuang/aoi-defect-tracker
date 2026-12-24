@@ -6,11 +6,13 @@ import { BarChart, LineChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import {
-  ApiError, downloadExcel, getAiAgreement, getAiEvaluation, getDefects, getYield,
-  type AiAgreementSummary, type AiEvaluationReport, type DefectCount, type YieldSummary,
+  ApiError, downloadExcel, getAiAgreement, getAiEvaluation, getAlerts, getDefects, getYield,
+  type AiAgreementSummary, type AiEvaluationReport, type AlertList, type DefectCount, type YieldSummary,
 } from '../api'
 import DateRange from '../components/DateRange.vue'
-import { addDays, DEFECT_LABELS, formatPercent, formatSampleRate, taipeiToday } from '../format'
+import {
+  addDays, ALERT_DELIVERY_LABELS, ALERT_RULE_LABELS, DEFECT_LABELS, formatPercent, formatSampleRate, formatTaipei, taipeiToday,
+} from '../format'
 
 use([LineChart, BarChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
@@ -21,6 +23,8 @@ const byMachine = ref<YieldSummary[]>([])
 const defects = ref<DefectCount[]>([])
 const agreement = ref<AiAgreementSummary | null>(null)
 const evaluation = ref<AiEvaluationReport | null>(null)
+// 最近的告警跟日期區間無關，載入一次就好
+const alerts = ref<AlertList | null>(null)
 const error = ref('')
 
 // 只採用最後一次送出的查詢結果（先送的可能比較晚回來）
@@ -96,8 +100,16 @@ async function exportExcel() {
   }
 }
 
+async function loadAlerts() {
+  try {
+    alerts.value = await getAlerts()
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : '載入告警失敗'
+  }
+}
+
 watch(range, load)
-onMounted(load)
+onMounted(() => Promise.all([load(), loadAlerts()]))
 </script>
 
 <template>
@@ -179,6 +191,24 @@ onMounted(load)
         </div>
         <p class="muted">門檻越高，達到門檻的面板越少（涵蓋率下降），但留下來的建議通常越準；模型自己報的信心沒有校準過，要看這張表決定門檻。</p>
       </template>
+    </div>
+
+    <div v-if="alerts" class="card">
+      <h3>最近的良率告警</h3>
+      <p v-if="!alerts.enabled" class="muted">沒有設定 webhook（ALERT_WEBHOOK_URL），告警停用。</p>
+      <table v-else-if="alerts.items.length">
+        <thead><tr><th>時間</th><th>機台</th><th>日期</th><th>規則</th><th>內容</th><th>送出</th></tr></thead>
+        <tbody>
+          <tr v-for="a in alerts.items" :key="a.id">
+            <td>{{ formatTaipei(a.createdAtUtc) }}</td><td>{{ a.machineCode }}</td><td>{{ a.taiwanDate }}</td>
+            <td>{{ ALERT_RULE_LABELS[a.rule] }}</td><td>{{ a.message }}</td>
+            <td :class="{ ng: a.deliveryStatus === 'Failed' }">
+              {{ ALERT_DELIVERY_LABELS[a.deliveryStatus] }}（{{ a.attempts }} 次）<template v-if="a.lastError"><br /><small>{{ a.lastError }}</small></template>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="muted">還沒有告警。</p>
     </div>
 
     <h3>各機台</h3>

@@ -22,6 +22,7 @@ flowchart LR
         API
         InboxWorker["自動匯入（背景服務）"]
         AiWorker["AI 初判 worker（背景服務）"]
+        AlertWorker["告警送出 worker（背景服務）"]
     end
     Inbox --> InboxWorker
     API -- "Database:Provider" --> Oracle[(Oracle)]
@@ -30,16 +31,17 @@ flowchart LR
     AiWorker -- "佇列在資料庫" --> Oracle
     API -- "瑕疵影像檔" --> Volume[("影像 volume")]
     AiWorker -- "影像初判（選用）" --> Gemini["Gemini API"]
+    AlertWorker -- "良率告警（選用）" --> Webhook["Slack／Teams／Discord webhook"]
 ```
 
 專案分層，相依方向由外往內：
 
 | 專案 | 內容 |
 |---|---|
-| `AoiTracker.Domain` | CSV 驗證、良率計算、複判規則、影像格式驗證、AI 回應解析、一致率與初判評估；純函式，不碰資料庫 |
+| `AoiTracker.Domain` | CSV 驗證、良率計算、複判規則、影像格式驗證、AI 回應解析、一致率與初判評估、良率告警規則與重試排程；純函式，不碰資料庫 |
 | `AoiTracker.Infrastructure` | EF Core 的 DbContext 與模型設定（與資料庫無關）、影像檔儲存介面與檔案系統實作 |
 | `AoiTracker.Migrations.Oracle`／`.SqlServer` | 各 provider 自己的 migration 與套件 |
-| `AoiTracker.Api` | Controller、CSV 匯入、影像上傳、報表、Excel 匯出，依設定選 provider；背景服務：收件夾自動匯入、AI 初判 worker（呼叫 Gemini） |
+| `AoiTracker.Api` | Controller、CSV 匯入、影像上傳、報表、Excel 匯出，依設定選 provider；背景服務：收件夾自動匯入、AI 初判 worker（呼叫 Gemini）、告警送出 worker（webhook） |
 | `web/` | Vue 3 前端與 Nginx 設定 |
 
 ## 功能
@@ -70,6 +72,25 @@ flowchart LR
 上傳瑕疵影像 → AI 初判 → 對照建議由人判定 → 報表的 AI 一致率。錄影時使用 gemini-3.1-flash-lite（預設是 gemini-3.5-flash-lite），等待時間已縮短；影像是 `samples/images/` 的合成圖。
 
 良率報表另有「AI 初判評估」：依 AOI 判的缺陷類型，列出 AI 建議與人工最終判定的混淆矩陣（真不良／疑似誤判 × 人判真不良／誤判）、AI 猜的缺陷類型跟機台一不一樣，以及信心門檻 0.5、0.7、0.9 下各有幾片達到門檻（涵蓋率）、其中幾片跟人一致。這張表是用來決定「信心多高的建議可以拿來參考」。分母不到 30 片時只顯示「幾片裡幾片」，不算百分比：3 片裡 2 片寫成 66.67% 看起來很精確，其實多一片就差很多。
+
+### 良率異常告警
+
+匯入完成後（網頁上傳與自動匯入都算）與每次複判後，系統檢查有變動的「機台 × 台灣日期」，符合規則就用 webhook 送一則通知：
+
+| 規則 | 條件（預設門檻，可用 `Alerts:*` 設定） |
+|---|---|
+| 實際良率過低 | 當天至少 100 片（`MinPanels`），實際良率低於 92%（`MinActualYield`）。待複判的 NG 暫算不良，所以剛匯入時等於 AOI 良率 |
+| 誤判率突然升高 | 當天與前 7 天（`BaselineDays`，不含當天）都至少有 10 片已複判（`MinReviewed`），當天誤判率比前 7 天高出 30 個百分點以上（`FalseCallRateIncrease`）。誤判率 = 人工複判為誤判的片數 ÷ 已複判片數，突然升高通常代表 AOI 過判、機台設定該檢查 |
+
+同一個事件（規則、機台、日期）只通知一次，記在 `YIELD_ALERTS`。匯入只負責把事件寫進資料表，背景 worker 才負責送：webhook 失敗會記下原因、隔 30 秒、1 分、2 分…重試，最多 5 次，匯入不會因此變慢或失敗。報表頁最下面有「最近的良率告警」，看得到每則送了幾次、送成功沒。沒設定 `ALERT_WEBHOOK_URL` 時整個功能停用，其他功能照常。
+
+送出的內容是 `{"text": "【良率告警】AOI-03 2026-12-08 實際良率 90.20%（500 片，待複判 49 片暫算不良），低於門檻 92.00%"}`，可以直接接：
+
+- **Slack**：建一個 Incoming Webhook，把網址填進 `ALERT_WEBHOOK_URL`。
+- **Discord**：頻道設定 → 整合 → Webhook，複製網址後在結尾加上 `/slack`（Discord 的 Slack 相容端點才吃 `text` 欄位）。
+- **Teams**：用 Workflows（Power Automate）的「收到 webhook 要求時張貼到頻道」，在流程裡把要求內容的 `text` 欄位放進訊息；Workflows 的範本預設吃的是 Adaptive Card 格式，所以要改流程，或在中間放一個轉格式的小服務。
+
+webhook 網址本身就是密鑰，只放在 `.env`，不要 commit。
 
 ## 實作上的幾個決定
 
@@ -121,6 +142,17 @@ docker compose exec api ls /data/inbox/processed /data/inbox/failed            #
 ```
 
 機台端要避免被讀到寫一半的檔案，可以先寫 `xxx.csv.tmp` 再改名成 `xxx.csv`。收件夾的路徑用 `Inbox:Path` 設定，沒設定就不啟用自動匯入。
+
+在本機看良率告警，不用送到外部服務：`webhook-demo` 這個 profile 會多起一個假的接收端（`scripts/webhook-receiver.py`，只把收到的內容印在 log）。在空的資料庫匯入 `samples/` 的範例檔，AOI-03 有 4 天低於 92%，就會看到 4 則通知：
+
+```bash
+ALERT_WEBHOOK_URL=http://webhook-receiver:8080/aoi docker compose --profile webhook-demo up -d   # 或把這個網址寫進 .env
+docker compose cp samples/aoi-20261208.csv api:/data/inbox/
+docker compose logs -f webhook-receiver
+# webhook-receiver-1  | 收到 webhook /aoi：'【良率告警】AOI-03 2026-12-08 實際良率 90.20%（500 片，待複判 49 片暫算不良），低於門檻 92.00%'
+```
+
+已經匯入過的範例檔不會再觸發（資料都是重複列）；要再看一次可以用 `scripts/GenerateSamples.cs` 產生別的日期。不想用 Docker 起接收端的話，也可以把 `ALERT_WEBHOOK_URL` 設成 [webhook.site](https://webhook.site) 給的網址，在網頁上看收到的內容（會送到外部服務，示範完記得清掉）。
 
 Nginx 提供 Vue build 的靜態檔，並把 `/api` 轉發給 API 容器。要改前端的話可以另外跑開發伺服器（需要 Node.js 和 pnpm）：
 
@@ -203,6 +235,7 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 | POST | `/api/images/{id}/assessment` | 重新排進 AI 初判佇列，回 202（上次失敗、當時沒設定金鑰、或處理中超過一分鐘）；限品管人員；還在排隊或別人正在初判回 409 |
 | GET | `/api/reports/ai-agreement` | AI 建議與人工複判的一致率 |
 | GET | `/api/reports/ai-evaluation` | AI 初判評估：依缺陷類型的混淆矩陣、類型是否一致、信心門檻 0.5／0.7／0.9 的涵蓋率與一致率；分母不到 30 片時 `rate` 是 null |
+| GET | `/api/alerts` | 最近的良率告警與送出狀態（`limit` 預設 20）；`enabled` 表示有沒有設定 webhook |
 | GET | `/api/machines` | 機台清單 |
 | GET | `/healthz/live`、`/healthz/ready` | 健康檢查（ready 會確認資料庫），不用登入 |
 

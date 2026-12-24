@@ -1,4 +1,6 @@
+using AoiTracker.Api.Alerts;
 using AoiTracker.Domain;
+using AoiTracker.Domain.Alerts;
 using AoiTracker.Domain.Csv;
 using AoiTracker.Infrastructure;
 using Microsoft.EntityFrameworkCore;
@@ -30,7 +32,7 @@ public sealed record ImportOrigin
 /// <summary>要寫入的列在檢查之後、寫入之前被別的匯入搶先寫進去了。</summary>
 public sealed class ImportConflictException() : Exception("這批資料剛被其他人匯入，請重新上傳，已存在的列會自動略過");
 
-public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
+public sealed class CsvImporter(AoiDbContext db, YieldAlertService alerts, TimeProvider clock)
 {
     public async Task<ImportResult> ImportAsync(string fileName, string content, ImportOrigin origin, CancellationToken ct)
     {
@@ -82,6 +84,11 @@ public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
             if (!newRows.Any(r => takenMeanwhile.Contains((machineIds[r.MachineCode], r.PanelSerial, r.InspectedAtUtc)))) throw;
             throw new ImportConflictException();
         }
+
+        // 交易已經提交才評估告警：網頁上傳與收件夾自動匯入都走這裡。評估失敗不會讓匯入失敗
+        await alerts.EvaluateAfterChangeAsync(
+            targets: newRows.Select(r => YieldAlertRules.DayOf(machineCode: r.MachineCode, inspectedAtUtc: r.InspectedAtUtc)).Distinct().ToList(),
+            ct: ct);
 
         return new ImportResult(
             BatchId: batch.Id,

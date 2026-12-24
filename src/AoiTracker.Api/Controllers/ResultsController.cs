@@ -1,4 +1,6 @@
+using AoiTracker.Api.Alerts;
 using AoiTracker.Domain;
+using AoiTracker.Domain.Alerts;
 using AoiTracker.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -8,7 +10,7 @@ namespace AoiTracker.Api.Controllers;
 
 [ApiController]
 [Route("api/results")]
-public class ResultsController(AoiDbContext db, TimeProvider clock) : ControllerBase
+public class ResultsController(AoiDbContext db, YieldAlertService alerts, TimeProvider clock) : ControllerBase
 {
     private const int MaxPageSize = 200;
     // 頁碼上限：(頁碼 - 1) × 每頁筆數 不能超過 int，否則 OFFSET 會變成負數
@@ -80,6 +82,11 @@ public class ResultsController(AoiDbContext db, TimeProvider clock) : Controller
         // 狀態更新與歷史新增在同一次 SaveChanges，也就是同一個交易：不會只成功一半
         db.ReviewEvents.Add(result.ApplyReview(decision));
         await db.SaveChangesAsync(ct);
+
+        // 複判會改變誤判率：已經存好才評估「誤判率突然升高」，評估失敗不影響複判
+        var machineCode = await db.Machines.Where(m => m.Id == result.MachineId).Select(m => m.Code).SingleAsync(ct);
+        await alerts.EvaluateAfterChangeAsync(
+            targets: [YieldAlertRules.DayOf(machineCode: machineCode, inspectedAtUtc: result.InspectedAtUtc)], ct: ct);
         return NoContent();
     }
 

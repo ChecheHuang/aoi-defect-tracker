@@ -1,4 +1,5 @@
 using AoiTracker.Domain;
+using AoiTracker.Domain.Alerts;
 using AoiTracker.Domain.Images;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -13,6 +14,7 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
     public DbSet<ReviewEvent> ReviewEvents => Set<ReviewEvent>();
     public DbSet<AppUser> Users => Set<AppUser>();
     public DbSet<DefectImage> DefectImages => Set<DefectImage>();
+    public DbSet<YieldAlert> YieldAlerts => Set<YieldAlert>();
 
     // Oracle TIMESTAMP、SQL Server datetime2 讀回來 Kind 是 Unspecified，JSON 會少掉結尾的 Z
     private static readonly ValueConverter<DateTime, DateTime> UtcConverter =
@@ -114,6 +116,26 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             e.HasIndex(i => new { i.ResultId, i.Sha256 }).IsUnique();
             // AI 初判 worker 每幾秒查一次「排隊中、或處理中卡太久」的影像，依時間先進先出
             e.HasIndex(i => new { i.AiStatus, i.AiRequestedAtUtc }).HasDatabaseName("IX_DEFECT_IMAGES_AiQueue");
+        });
+
+        modelBuilder.Entity<YieldAlert>(e =>
+        {
+            e.ToTable("YIELD_ALERTS");
+            e.Property(a => a.Rule).HasConversion<string>().HasMaxLength(30);
+            e.Property(a => a.MachineCode).HasMaxLength(20);
+            e.Property(a => a.Message).HasMaxLength(YieldAlert.MaxMessageLength);
+            e.Property(a => a.CreatedAtUtc).HasConversion(UtcConverter);
+            e.Property(a => a.DeliveryStatus).HasConversion<string>().HasMaxLength(20);
+            // 併發控制：取走送出與寫回結果的 UPDATE 都帶上 WHERE "Attempts" = 讀出來時的值，同一則不會被兩個 worker 送兩次
+            e.Property(a => a.Attempts).IsConcurrencyToken();
+            e.Property(a => a.NextAttemptAtUtc).HasConversion(UtcConverter);
+            e.Property(a => a.LastError).HasMaxLength(YieldAlert.MaxErrorLength);
+            e.Property(a => a.DeliveredAtUtc).HasConversion(NullableUtcConverter);
+            // 同一個事件（規則、機台、日期）只記一次、只通知一次；兩個匯入同時判斷出同一個事件，後寫的被擋下
+            e.HasIndex(a => new { a.Rule, a.MachineCode, a.TaiwanDate }).IsUnique();
+            // 送出 worker 找「還沒送、時間到了」的
+            e.HasIndex(a => new { a.DeliveryStatus, a.NextAttemptAtUtc }).HasDatabaseName("IX_YIELD_ALERTS_Outbox");
+            e.HasIndex(a => a.CreatedAtUtc);
         });
 
         modelBuilder.Entity<AppUser>(e =>
