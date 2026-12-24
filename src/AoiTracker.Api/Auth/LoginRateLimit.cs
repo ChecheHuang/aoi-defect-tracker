@@ -57,4 +57,27 @@ public static class LoginRateLimit
         (text ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(IPNetwork.Parse)
             .ToList();
+
+    /// <summary>沒設定 <c>ReverseProxy:ForwardLimit</c> 時只有 Nginx 一層。</summary>
+    public const int DefaultForwardLimit = 1;
+
+    /// <summary>
+    /// 往左取超過這麼多層多半是設錯：每多一層，就多一段「只要能直接連到上一層代理就能偽造」的位址。
+    /// Caddy → Nginx 是 2 層，留一點空間給前面再多一個 CDN／負載平衡器
+    /// </summary>
+    public const int MaxForwardLimit = 5;
+
+    /// <summary>
+    /// X-Forwarded-For 從右往左最多採用幾個（ASP.NET Core 的 <c>ForwardedHeadersOptions.ForwardLimit</c>）。設定 <c>ReverseProxy:ForwardLimit</c>：
+    /// 只有 Nginx 時是 1（預設）；前面還有 Caddy 時是 2，跳過 Nginx 附加的 Caddy 位址，取 Caddy 替使用者填的那一個。
+    /// 每往左一層，目前的來源也要在信任網段裡才會繼續（中介軟體內建的行為），所以設太多不會跳過不信任的位址，
+    /// 但信任網段裡的人（例如能直接連到 web 容器主機埠的人）多了一層可以偽造。不是 1～<see cref="MaxForwardLimit"/> 的整數就讓啟動失敗
+    /// </summary>
+    public static int ForwardLimit(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return DefaultForwardLimit;
+        if (!int.TryParse(text.Trim(), out var limit) || limit < 1 || limit > MaxForwardLimit)
+            throw new InvalidOperationException($"ReverseProxy:ForwardLimit 必須是 1～{MaxForwardLimit} 的整數（反向代理的層數），目前是「{text}」");
+        return limit;
+    }
 }

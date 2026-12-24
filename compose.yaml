@@ -41,6 +41,8 @@ services:
       Entra__ObjectIdRoles: ${ENTRA_OBJECT_ID_ROLES:-}
       # 只相信 Docker 內網（Nginx 所在網段）送來的 X-Forwarded-For，登入限流才能依使用者的 IP 分開算
       ReverseProxy__KnownNetworks: ${REVERSE_PROXY_KNOWN_NETWORKS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
+      # X-Forwarded-For 從右往左採用幾個：只有 Nginx 是 1；前面還有 Caddy 之類的反向代理時設 2（見 README〈單一登入〉的登入限流說明）
+      ReverseProxy__ForwardLimit: ${REVERSE_PROXY_FORWARD_LIMIT:-1}
     volumes:
       - image-data:/data/images
       - inbox-data:/data/inbox

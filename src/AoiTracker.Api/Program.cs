@@ -98,13 +98,17 @@ builder.Services.AddSingleton<EntraTokenValidator>();
 builder.Services.AddLoginRateLimit(builder.Configuration);
 // 在 Nginx 後面時，來源 IP 要從 X-Forwarded-For 取，限流才是「每個使用者」而不是「整個 Nginx」一桶。
 // 只相信 ReverseProxy:KnownNetworks 列的網段（Nginx 所在的 Docker 網路）送來的標頭，別人自己帶 X-Forwarded-For 不算數；
-// ForwardLimit 預設 1：只取 Nginx 自己附加的最後一個位址，使用者偽造的前面幾個不採用
-builder.Services.Configure<ForwardedHeadersOptions>(o =>
-{
-    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    foreach (var network in LoginRateLimit.KnownProxyNetworks(builder.Configuration["ReverseProxy:KnownNetworks"]))
-        o.KnownIPNetworks.Add(network);
-});
+// ReverseProxy:ForwardLimit 是從右往左採用幾個：預設 1 只取 Nginx 附加的最後一個；前面還有 Caddy 時設 2（見 README〈單一登入〉的登入限流說明）。
+// 從 DI 的 IConfiguration 讀（測試的 UseSetting 才蓋得掉），ValidateOnStart 讓設定錯誤在啟動時就失敗
+builder.Services.AddOptions<ForwardedHeadersOptions>()
+    .Configure<IConfiguration>((o, configuration) =>
+    {
+        o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+        o.ForwardLimit = LoginRateLimit.ForwardLimit(configuration["ReverseProxy:ForwardLimit"]);
+        foreach (var network in LoginRateLimit.KnownProxyNetworks(configuration["ReverseProxy:KnownNetworks"]))
+            o.KnownIPNetworks.Add(network);
+    })
+    .ValidateOnStart();
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
