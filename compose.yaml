@@ -32,6 +32,12 @@ services:
       Inbox__Path: /data/inbox
       # 良率異常告警的 incoming webhook（Slack、Discord 的 /slack、Teams…）；沒設定就停用告警
       Alerts__WebhookUrl: ${ALERT_WEBHOOK_URL:-}
+      # Microsoft Entra ID 單一登入（選用）：ENTRA_CLIENT_ID 沒設定就只有帳號密碼登入，設定方式見 README〈單一登入〉
+      Entra__ClientId: ${ENTRA_CLIENT_ID:-}
+      Entra__TenantId: ${ENTRA_TENANT_ID:-}
+      Entra__AllowedTenantIds: ${ENTRA_ALLOWED_TENANT_IDS:-}
+      Entra__RoleMap: ${ENTRA_ROLE_MAP:-AOI.QA=Qa}
+      Entra__ObjectIdRoles: ${ENTRA_OBJECT_ID_ROLES:-}
     volumes:
       - image-data:/data/images
       - inbox-data:/data/inbox

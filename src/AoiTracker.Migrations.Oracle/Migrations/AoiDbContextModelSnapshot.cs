@@ -106,8 +106,19 @@ namespace AoiTracker.Migrations.Oracle
                         .HasMaxLength(50)
                         .HasColumnType("NVARCHAR2(50)");
 
+                    b.Property<string>("ExternalProvider")
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)");
+
+                    b.Property<string>("ExternalSubject")
+                        .HasMaxLength(36)
+                        .HasColumnType("NVARCHAR2(36)");
+
+                    b.Property<string>("ExternalTenantId")
+                        .HasMaxLength(36)
+                        .HasColumnType("NVARCHAR2(36)");
+
                     b.Property<string>("PasswordHash")
-                        .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("NVARCHAR2(200)");
 
@@ -125,6 +136,11 @@ namespace AoiTracker.Migrations.Oracle
 
                     b.HasIndex("Username")
                         .IsUnique();
+
+                    b.HasIndex("ExternalProvider", "ExternalTenantId", "ExternalSubject")
+                        .IsUnique()
+                        .HasDatabaseName("IX_APP_USERS_External")
+                        .HasFilter("\"ExternalProvider\" IS NOT NULL AND \"ExternalTenantId\" IS NOT NULL AND \"ExternalSubject\" IS NOT NULL");
 
                     b.ToTable("APP_USERS", (string)null);
 

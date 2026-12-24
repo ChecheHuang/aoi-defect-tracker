@@ -1,0 +1,80 @@
+using AoiTracker.Domain.Auth;
+using Microsoft.Extensions.Options;
+
+namespace AoiTracker.Api.Auth;
+
+/// <summary>Microsoft Entra ID 單一登入。沒設定 ClientId 就停用，只剩帳號密碼登入。</summary>
+public sealed class EntraOptions
+{
+    public const string Section = "Entra";
+
+    // 這兩個值代表多租用戶：OIDC metadata 的 issuer 是帶 {tenantid} 的範本，要用 token 裡的 tid 代進去比對
+    private static readonly string[] MultiTenantAliases = ["organizations", "common"];
+
+    /// <summary>Microsoft 個人帳號（outlook.com、hotmail…）共用的租用戶 ID。任何人都能自己申請，不能列進允許清單。</summary>
+    public const string ConsumerTenantId = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+    /// <summary>應用程式註冊的「應用程式（用戶端）識別碼」。ID token 的 aud 必須是它。</summary>
+    public string? ClientId { get; set; }
+
+    /// <summary>單一租用戶填租用戶 ID（GUID）；多個租用戶填 <c>organizations</c>，並在 AllowedTenantIds 列出允許的租用戶。</summary>
+    public string? TenantId { get; set; }
+
+    /// <summary>多租用戶時允許登入的租用戶 ID，逗號分隔。</summary>
+    public string? AllowedTenantIds { get; set; }
+
+    /// <summary>App Role → 本系統角色，例如 <c>AOI.QA=Qa</c>。對不上的都是檢視者。</summary>
+    public string RoleMap { get; set; } = EntraRoleMap.Default;
+
+    /// <summary>個別使用者的 oid → 本系統角色，例如 <c>{oid}=Qa</c>；token 裡沒有對得上的 App Role 時才看。可以不設。</summary>
+    public string? ObjectIdRoles { get; set; }
+
+    public string Instance { get; set; } = "https://login.microsoftonline.com/";
+
+    public bool IsEnabled => !string.IsNullOrWhiteSpace(ClientId);
+
+    public bool IsMultiTenant => MultiTenantAliases.Contains(TenantId?.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>給前端 MSAL 用的 authority（不含 /v2.0）。</summary>
+    public string Authority => $"{Instance.TrimEnd('/')}/{TenantId?.Trim()}";
+
+    public string MetadataAddress => $"{Authority}/v2.0/.well-known/openid-configuration";
+
+    /// <summary>允許登入的租用戶（小寫 GUID）。單一租用戶就是 TenantId 自己。</summary>
+    public IReadOnlyList<string> TrustedTenants() =>
+        (IsMultiTenant ? AllowedTenantIds ?? "" : TenantId ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(t => Guid.TryParse(t, out var g) ? g.ToString("D") : t)
+            .ToList();
+
+    /// <summary>不合理的設定列出原因；停用時不檢查其他欄位。</summary>
+    public IReadOnlyList<string> Problems()
+    {
+        if (!IsEnabled) return [];
+        return new (bool IsBad, string Reason)[]
+            {
+                (!Guid.TryParse(ClientId, out _), "Entra:ClientId 必須是 GUID（應用程式註冊的用戶端識別碼）"),
+                (!IsMultiTenant && !Guid.TryParse(TenantId, out _), "Entra:TenantId 必須是租用戶 ID（GUID），多租用戶填 organizations"),
+                (IsMultiTenant && (TrustedTenants().Count == 0 || TrustedTenants().Any(t => !Guid.TryParse(t, out _))),
+                    "多租用戶時 Entra:AllowedTenantIds 必須列出允許的租用戶 ID（GUID，逗號分隔）：任何人都能免費自建一個租用戶，不限制的話等於誰都能登入，還能替自己指派 App Role"),
+                (TrustedTenants().Contains(ConsumerTenantId) || string.Equals(TenantId?.Trim(), ConsumerTenantId, StringComparison.OrdinalIgnoreCase) || string.Equals(TenantId?.Trim(), "consumers", StringComparison.OrdinalIgnoreCase),
+                    $"不接受 Microsoft 個人帳號的租用戶（{ConsumerTenantId}／consumers）：任何人都能申請個人帳號"),
+                (!Uri.TryCreate(Instance, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps, "Entra:Instance 必須是 https 開頭的完整網址"),
+            }
+            .Where(c => c.IsBad)
+            .Select(c => c.Reason)
+            .Concat(EntraRoleMap.Problems(RoleMap).Select(p => $"Entra:RoleMap：{p}"))
+            .Concat(EntraObjectIdRoles.Problems(ObjectIdRoles).Select(p => $"Entra:ObjectIdRoles：{p}"))
+            .ToList();
+    }
+}
+
+/// <summary>啟動時檢查 Entra 設定，錯的話把每個原因都列出來（ValidateOnStart 會讓 API 起不來）。</summary>
+public sealed class EntraOptionsValidator : IValidateOptions<EntraOptions>
+{
+    public ValidateOptionsResult Validate(string? name, EntraOptions options)
+    {
+        var problems = options.Problems();
+        return problems.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(problems);
+    }
+}

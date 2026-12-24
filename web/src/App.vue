@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { RouterLink, RouterView } from 'vue-router'
+import { clearMicrosoftCache } from './microsoft'
 import { canImportAndReview, ROLE_LABELS, session, signOut } from './session'
 import LoginView from './views/LoginView.vue'
+
+async function logout() {
+  const wasMicrosoft = session.value?.signedInWithMicrosoft ?? false
+  signOut()
+  // 本系統的登入狀態先清掉；MSAL 的快取清不掉（例如讀不到設定）只記在 console，不擋登出
+  if (wasMicrosoft) await clearMicrosoftCache().catch((e: unknown) => console.warn('清除 Microsoft 登入快取失敗', e))
+}
 </script>
 
 <template>
@@ -14,7 +22,7 @@ import LoginView from './views/LoginView.vue'
     </nav>
     <div v-if="session" class="who">
       <span>{{ session.displayName }}（{{ ROLE_LABELS[session.role] }}）</span>
-      <button type="button" @click="signOut">登出</button>
+      <button type="button" @click="logout">登出</button>
     </div>
   </header>
   <main>

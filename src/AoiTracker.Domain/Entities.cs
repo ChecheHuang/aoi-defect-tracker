@@ -89,8 +89,15 @@ public class AppUser
     public int Id { get; set; }
     public required string Username { get; set; }
     public required string DisplayName { get; set; }
-    public required string PasswordHash { get; set; }
+    /// <summary>用 Microsoft 帳號登入的使用者沒有密碼（null），不能用帳號密碼登入。</summary>
+    public string? PasswordHash { get; set; }
     public UserRole Role { get; set; }
+    /// <summary>外部身分提供者（<c>Entra</c>）；本系統自己的帳號是 null。</summary>
+    public string? ExternalProvider { get; set; }
+    /// <summary>外部身分的租用戶 ID（Entra 的 tid）。</summary>
+    public string? ExternalTenantId { get; set; }
+    /// <summary>外部身分在租用戶裡不變的 ID（Entra 的 oid）。三個欄位一起唯一。</summary>
+    public string? ExternalSubject { get; set; }
 }
 
 public sealed record ReviewDecision

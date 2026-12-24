@@ -16,7 +16,8 @@ public enum DefectType
     Other,
 }
 
-// 檢視者只能查詢與看報表；品管人員另外可以匯入與複判
+// 檢視者只能查詢與看報表；品管人員另外可以匯入與複判。
+// 依權限由低到高排列：EntraRoleMap.Resolve 有多個 App Role 時取最大值
 public enum UserRole
 {
     Viewer,

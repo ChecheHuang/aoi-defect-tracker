@@ -1,3 +1,4 @@
+import type { EntraClientConfig } from './microsoft'
 import { session, signOut, type Session } from './session'
 
 export type AoiVerdict = 'Ok' | 'Ng'
@@ -216,6 +217,22 @@ export const login = ({ username, password }: { username: string; password: stri
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
+  })
+
+// 後端沒設定 Entra 時 enabled 是 false，登入頁不顯示 Microsoft 登入
+export type EntraConfig = ({ enabled: true } & EntraClientConfig) | { enabled: false }
+
+export const getAuthConfig = () => request<{ entra: EntraConfig }>('/api/auth/config')
+
+// 一次性的 nonce：交給 MSAL 帶去 Entra，後端換 token 時比對並作廢
+export const getEntraNonce = () => request<{ nonce: string }>('/api/auth/entra/nonce', { method: 'POST' })
+
+// 用 Entra 的 ID token 換本系統的 token；回來的格式跟帳號密碼登入一樣
+export const loginWithEntra = (idToken: string) =>
+  request<Session>('/api/auth/entra', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idToken }),
   })
 
 export const getMachines = () => request<Machine[]>('/api/machines')

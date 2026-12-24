@@ -105,8 +105,19 @@ namespace AoiTracker.Migrations.SqlServer
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
 
+                    b.Property<string>("ExternalProvider")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("ExternalSubject")
+                        .HasMaxLength(36)
+                        .HasColumnType("nvarchar(36)");
+
+                    b.Property<string>("ExternalTenantId")
+                        .HasMaxLength(36)
+                        .HasColumnType("nvarchar(36)");
+
                     b.Property<string>("PasswordHash")
-                        .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
@@ -124,6 +135,11 @@ namespace AoiTracker.Migrations.SqlServer
 
                     b.HasIndex("Username")
                         .IsUnique();
+
+                    b.HasIndex("ExternalProvider", "ExternalTenantId", "ExternalSubject")
+                        .IsUnique()
+                        .HasDatabaseName("IX_APP_USERS_External")
+                        .HasFilter("[ExternalProvider] IS NOT NULL AND [ExternalTenantId] IS NOT NULL AND [ExternalSubject] IS NOT NULL");
 
                     b.ToTable("APP_USERS", (string)null);
 

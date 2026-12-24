@@ -3,7 +3,8 @@ import { computed, ref } from 'vue'
 
 export type UserRole = 'Viewer' | 'Qa'
 
-export interface Session { token: string; username: string; displayName: string; role: UserRole }
+// signedInWithMicrosoft：登出時要不要清 MSAL 的快取（前端自己記的，後端的回應沒有這個欄位）
+export interface Session { token: string; username: string; displayName: string; role: UserRole; signedInWithMicrosoft?: boolean }
 
 const STORAGE_KEY = 'aoi-session'
 

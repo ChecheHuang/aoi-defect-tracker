@@ -16,7 +16,7 @@
 
 | MVP 要做 | MVP 不做 |
 |---|---|
-| CSV 匯入（含驗證與錯誤回報） | 登入與權限（MVP 之後已加：示範帳號、檢視者與品管兩種角色） |
+| CSV 匯入（含驗證與錯誤回報） | 登入與權限（MVP 之後已加：示範帳號、檢視者與品管兩種角色；選用的 Microsoft Entra ID 單一登入） |
 | 不良品查詢、篩選、分頁 | 即時串接真實機台 |
 | 人工複判（真不良／誤判） | 圖片儲存與瑕疵影像檢視（MVP 之後已加：上傳、檢視、Gemini 初判建議，初判在背景佇列執行） |
 | 良率報表＋匯出 Excel | 多語系 |
@@ -90,6 +90,21 @@
 | DeliveryStatus | enum | `Pending`／`Delivered`／`Failed`（5 次都失敗後放棄） |
 | Attempts、NextAttemptAt、LastError、DeliveredAt | | 送了幾次（併發權杖）、下次什麼時候送、最後一次失敗原因、送成功的時間 |
 
+### AppUser（帳號）
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| Id | int | PK |
+| Username | string(50) | 帳號，唯一，一律小寫；複判紀錄的 `ReviewedBy` 存的就是它。Microsoft 登入建立的帳號是 `entra-<oid>` |
+| DisplayName | string(50) | 顯示名稱；Microsoft 登入的帳號每次登入以 token 的 `name`（沒有時用 `preferred_username`）更新 |
+| PasswordHash | string(200)? | `PasswordHasher` 的雜湊；Microsoft 登入建立的帳號是 null，不能用帳號密碼登入 |
+| Role | enum | `Viewer`／`Qa`；Microsoft 登入的帳號每次登入依 App Roles（或 oid 對照表）重新決定 |
+| ExternalProvider／ExternalTenantId／ExternalSubject | string(20)?／string(36)?／string(36)? | 外部身分：`Entra`、租用戶 ID（`tid`）、使用者物件 ID（`oid`），小寫 GUID；三欄一起唯一。本系統自己的帳號都是 null |
+
+### Microsoft 登入的角色對應（設定 `Entra:RoleMap`，預設 `AOI.QA=Qa`；`Entra:ObjectIdRoles`，預設空白）
+- `Entra:RoleMap` 格式 `App Role 名稱=Viewer 或 Qa`，逗號分隔；App Role 名稱分大小寫。
+- `Entra:ObjectIdRoles` 格式 `oid=Viewer 或 Qa`，鍵只能是 GUID（不收 email、UPN）。
+- token 的 `roles` 有對得上 `RoleMap` 的就用它，多個取權限最高的（品管人員 > 檢視者）；一個都對不上（或沒有 `roles`）才看 `ObjectIdRoles`；都沒有就是檢視者。
+
 ### 良率定義
 - **AOI 良率** = AOI 判 OK 片數 ÷ 總片數
 - **實際良率** = （AOI 判 OK＋複判為誤判）÷ 總片數；尚未複判的 NG 片暫時算不良
@@ -136,11 +151,14 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 
 | F11 | 機台自動匯入 | 沒有 API：`Inbox:Path` 指定的資料夾裡，寫完的 `*.csv` 走 F1 同一套匯入，`{面板序號}[#任意].png／.jpg` 接到該序號最近一次判 NG 的面板並排進 AI 初判；處理完搬到 `processed/`（整份用不了的、不收的影像格式、檔名不合規則、0 byte、面板判 OK 的影像到 `failed/`），旁邊寫 `*.report.txt`；匯入紀錄的 Source 是 `Inbox` |
 
+| F14 | Microsoft 登入 | `GET /api/auth/config`（不用登入）→ `{ entra: { enabled, clientId, authority } }`；`POST /api/auth/entra/nonce`（不用登入）→ `{ nonce }`，一次性、10 分鐘有效，未啟用回 404；`POST /api/auth/entra`（body：idToken）→ 跟 `/api/auth/login` 相同的回應。ID token 必須是 Entra 簽的（JWKS）、RS256、`aud` 是 `Entra:ClientId`、`iss` 是信任的租用戶（多租用戶時 `tid` 在 `Entra:AllowedTenantIds` 裡，個人帳號租用戶一律不收）、未過期（容忍 2 分鐘）、簽發不超過 10 分鐘、帶著本系統發且沒用過的 nonce、沒有 `scp`／`idtyp`／`azp`／`appid`。nonce 比對成功就作廢。任何失敗（含未啟用）回 401，訊息相同；Microsoft 連不上時 30 秒內的請求直接 401 |
+
 | F13 | 良率告警 | `GET /api/alerts?limit` → `{ enabled, items }`，最近的告警與送出狀態。通知以 `POST {"text": "..."}` 送到 `Alerts:WebhookUrl`，失敗重試（30 秒起加倍、最多 5 次） |
 
 所有 API 由 Swagger（OpenAPI）文件呈現。錯誤統一回傳 RFC 7807 Problem Details。
 
 ### 前端（Vue 3）畫面
+0. **登入頁**：示範帳號的帳號密碼登入；後端啟用 Entra 時多一個「使用 Microsoft 帳號登入」（MSAL 彈出視窗，回到 `/redirect.html`），讀不到設定時顯示「暫時無法使用」。登出時清掉 MSAL 的快取。
 1. **匯入頁**：拖放 CSV → 顯示匯入結果與錯誤列；匯入紀錄標明來源（網頁上傳／自動匯入）。
 2. **不良品清單**：篩選列＋表格＋分頁；點一筆可複判。複判視窗可上傳、檢視瑕疵影像，顯示 AI 初判的狀態（排隊中、處理中、成功、失敗，有未完成的每 3 秒重抓），並在按鈕旁顯示 AI 初判建議。
 3. **報表頁**：日期區間、良率折線圖、缺陷分佈長條圖、AI 建議與人工複判一致率、AI 初判評估（混淆矩陣表、信心門檻表與片數長條圖；樣本少時只顯示片數）、最近的良率告警（規則、內容、送出狀態與次數）、匯出 Excel 按鈕。

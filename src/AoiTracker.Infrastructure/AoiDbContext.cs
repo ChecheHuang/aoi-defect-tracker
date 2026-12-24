@@ -146,6 +146,12 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             e.Property(u => u.PasswordHash).HasMaxLength(200);
             e.Property(u => u.Role).HasConversion<string>().HasMaxLength(20);
             e.HasIndex(u => u.Username).IsUnique();
+            e.Property(u => u.ExternalProvider).HasMaxLength(20);
+            e.Property(u => u.ExternalTenantId).HasMaxLength(36);
+            e.Property(u => u.ExternalSubject).HasMaxLength(36);
+            // 同一個外部身分只對應一個帳號；第一次登入兩個請求同時建帳號時，後寫的被擋下
+            e.HasIndex(u => new { u.ExternalProvider, u.ExternalTenantId, u.ExternalSubject }).IsUnique()
+                .HasDatabaseName("IX_APP_USERS_External");
             // 示範帳號，密碼是 demo-帳號（README 有寫）。雜湊是 ASP.NET Core Identity 的 PasswordHasher 產生的，
             // 寫死在這裡是因為 HasData 的內容必須每次都相同，不然每次都會產生新的 migration
             e.HasData(

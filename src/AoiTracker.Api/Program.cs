@@ -13,6 +13,10 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Protocols;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -70,6 +74,26 @@ builder.Services.AddHostedService<AlertWorker>();
 var signingKey = TokenIssuer.CreateKey(builder.Configuration["Auth:SigningKey"]);
 builder.Services.AddSingleton(signingKey);
 builder.Services.AddSingleton<TokenIssuer>();
+// Microsoft Entra ID 單一登入（選用）：前端拿 ID token 來換本系統的 token，之後的流程跟帳號密碼登入一樣。
+// Entra:ClientId 沒設定就停用；有設定時其他欄位不對就啟動失敗
+builder.Services.AddOptions<EntraOptions>()
+    .Bind(builder.Configuration.GetSection(EntraOptions.Section))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<EntraOptions>, EntraOptionsValidator>();
+// OIDC metadata 與簽章金鑰（JWKS）：ConfigurationManager 預設快取 12 小時；遇到不認得的 kid 會要求重抓，
+// 但兩次至少隔 RefreshInterval（預設 5 分鐘）。第一次有人用 Microsoft 登入時才會連線；停用時完全不連
+builder.Services.AddHttpClient(EntraMetadata.HttpClientName, client => client.Timeout = EntraMetadata.FetchTimeout)
+    // ConfigurationManager 是單例、一直用同一個 HttpClient，連線定期重建才會跟上 DNS 變動
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(15) });
+builder.Services.AddSingleton<BaseConfigurationManager>(sp =>
+    new ConfigurationManager<OpenIdConnectConfiguration>(
+        sp.GetRequiredService<IOptions<EntraOptions>>().Value.MetadataAddress,
+        new OpenIdConnectConfigurationRetriever(),
+        new HttpDocumentRetriever(sp.GetRequiredService<IHttpClientFactory>().CreateClient(EntraMetadata.HttpClientName)) { RequireHttps = true }));
+builder.Services.AddSingleton<EntraMetadata>();
+builder.Services.AddSingleton<LoginNonces>();
+builder.Services.AddSingleton<EntraTokenValidator>();
+
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>

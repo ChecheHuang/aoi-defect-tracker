@@ -32,13 +32,15 @@ flowchart LR
     API -- "瑕疵影像檔" --> Volume[("影像 volume")]
     AiWorker -- "影像初判（選用）" --> Gemini["Gemini API"]
     AlertWorker -- "良率告警（選用）" --> Webhook["Slack／Teams／Discord webhook"]
+    Browser -- "Microsoft 登入（選用）" --> Entra["Microsoft Entra ID"]
+    API -- "OIDC metadata／簽章公鑰" --> Entra
 ```
 
 專案分層，相依方向由外往內：
 
 | 專案 | 內容 |
 |---|---|
-| `AoiTracker.Domain` | CSV 驗證、良率計算、複判規則、影像格式驗證、AI 回應解析、一致率與初判評估、良率告警規則與重試排程；純函式，不碰資料庫 |
+| `AoiTracker.Domain` | CSV 驗證、良率計算、複判規則、Microsoft 登入的帳號與角色對應、影像格式驗證、AI 回應解析、一致率與初判評估、良率告警規則與重試排程；純函式，不碰資料庫 |
 | `AoiTracker.Infrastructure` | EF Core 的 DbContext 與模型設定（與資料庫無關）、影像檔儲存介面與檔案系統實作 |
 | `AoiTracker.Migrations.Oracle`／`.SqlServer` | 各 provider 自己的 migration 與套件 |
 | `AoiTracker.Api` | Controller、CSV 匯入、影像上傳、報表、Excel 匯出，依設定選 provider；背景服務：收件夾自動匯入、AI 初判 worker（呼叫 Gemini）、告警送出 worker（webhook） |
@@ -63,7 +65,7 @@ flowchart LR
 | 檢視者（示範帳號 `viewer`） | ✓ | |
 | 品管人員（示範帳號 `qa`、`qa2`） | ✓ | ✓ |
 
-示範帳號的密碼是 `demo-帳號`（例如 `demo-qa`），寫在 migration 的種子資料裡，是公開的；真的要用之前要換掉。複判人員一律取登入身分，不能自己填名字。
+示範帳號的密碼是 `demo-帳號`（例如 `demo-qa`），寫在 migration 的種子資料裡，是公開的；真的要用之前要換掉。複判人員一律取登入身分，不能自己填名字。設定了 Microsoft Entra ID 的話，登入頁會多一個「使用 Microsoft 帳號登入」，見〈[單一登入（選用）](#單一登入選用)〉。
 
 ![複判示範：結果頁篩出 NG、待複判的面板，判成誤判；改判成真不良時一定要填理由，歷史表多出一筆；兩人同時複判同一片時，後送出的人看到「這片面板剛被其他人複判過，請重新查詢」](docs/images/review.gif)
 
@@ -122,11 +124,13 @@ Gemini 直接用 HTTP 呼叫 REST API，沒有另外裝 SDK，回應指定成 JS
 
 AI 初判是背景佇列，佇列就是影像資料表本身：上傳時狀態記成「排隊中」，背景 worker 一次取一張、先把狀態搶成「處理中」再呼叫模型，結果寫回同一列。狀態與時間是 EF Core 的併發權杖，worker 取走、人按「重新初判」、結果寫回，三種寫入都帶著「讀出來時的狀態」當條件，同時動手只有一個成功。狀態存在資料庫而不是記憶體佇列，程序重啟後排隊中的照樣會被處理；在等模型時重啟、停在處理中的，超過 60 秒（模型逾時的兩倍）worker 會自動接手。上傳不再等模型，模型慢或掛掉都不會拖住請求，也不必擔心 Nginx 的 60 秒逾時。
 
+Microsoft 帳號登入時，前端（MSAL）拿到的 ID token 只用來換一次本系統的 token，之後呼叫 API 都用本系統的 token，跟帳號密碼登入走同一條路：授權規則、複判人員、token 效期都不用分兩套。後端自己驗 ID token 的簽章（從 Entra 的 OIDC metadata 抓公鑰，快取並跟著金鑰輪替；Microsoft 連不上時冷卻 30 秒，不讓每個請求都去等逾時）、`iss`、`aud`、效期、只收 RS256，還要帶著後端發的一次性 nonce，access token 拿來冒充、同一張 ID token 換第二次都會被擋下。帳號與角色以 Entra 的 `oid`＋`tid` 與 App Roles 對應，不用 email、UPN：那些會改名、會被回收給新人，來賓帳號的 email 是對方組織填的值，都不能拿來做授權。
+
 授權預設全部要登入（fallback policy），要公開的端點才個別標記；新增端點時忘了標，結果是「要登入」而不是「變成公開」。
 
 ## 技術
 
-.NET 10、ASP.NET Core Web API、EF Core 10（Oracle 或 SQL Server，用設定切換）、Oracle Database 23ai Free／SQL Server 2022、ClosedXML、xUnit，瑕疵影像初判用 Google Gemini（`gemini-3.5-flash-lite`，可用 `Gemini:Model` 換）。前端是 Vue 3 + TypeScript + Vite，圖表用 ECharts。本機環境用 Docker Compose。
+.NET 10、ASP.NET Core Web API、EF Core 10（Oracle 或 SQL Server，用設定切換）、Oracle Database 23ai Free／SQL Server 2022、ClosedXML、xUnit，瑕疵影像初判用 Google Gemini（`gemini-3.5-flash-lite`，可用 `Gemini:Model` 換）。前端是 Vue 3 + TypeScript + Vite，圖表用 ECharts，Microsoft 登入用 MSAL.js（`@azure/msal-browser`）。本機環境用 Docker Compose。
 
 ## 執行
 
@@ -183,6 +187,40 @@ dotnet run scripts/GenerateSamples.cs -- samples 2026-12-13
 dotnet run scripts/GenerateDefectImages.cs -- samples/images
 ```
 
+## 單一登入（選用）
+
+可以接 Microsoft Entra ID（原 Azure AD），讓公司帳號直接登入；示範帳號照常可用。沒設定 `ENTRA_CLIENT_ID` 時，登入頁不顯示 Microsoft 登入按鈕，`GET /api/auth/config` 回 `"enabled": false`，`POST /api/auth/entra` 一律 401。
+
+流程：登入頁先向後端拿一個一次性的 nonce（`POST /api/auth/entra/nonce`）→ 按「使用 Microsoft 帳號登入」，MSAL 開彈出視窗（授權碼流程＋PKCE），把 nonce 帶去 Entra → 拿到 ID token（裡面有同一個 nonce）→ `POST /api/auth/entra` → 後端驗證、作廢 nonce 後回本系統的 token（跟帳號密碼登入的回應一樣）。第一次登入自動建帳號，預設是檢視者；token 裡有 App Role `AOI.QA` 的人是品管人員。角色每次登入都以 Entra 為準：在 Entra 拿掉 App Role，下次登入就降回檢視者。登出時連 MSAL 在這個分頁留下的快取一起清掉。
+
+**在 Entra 系統管理中心要做的設定**
+
+1. 「應用程式註冊」→ 新增註冊。支援的帳戶類型選「僅限此組織目錄中的帳戶」（單一租用戶）。
+2. 「驗證」→ 新增平台 →「單一頁面應用程式（SPA）」，Redirect URI 填 `http://localhost:8080/redirect.html`（本機 Docker）；用 Vite 開發伺服器的話再加 `http://localhost:5173/redirect.html`，正式環境是 `https://<網域>/redirect.html`。不用勾「存取權杖」或「識別碼權杖」（那是舊的隱含流程）。
+3. 「應用程式角色」→ 建立應用程式角色：顯示名稱「品管人員」、允許的成員類型「使用者/群組」、值 `AOI.QA`。
+4. 「企業應用程式」→ 找到同一個應用程式 →「使用者和群組」，把品管人員（或品保課的群組）指派到 `AOI.QA` 角色。沒指派角色的人登得進來，但只是檢視者；要完全擋掉沒指派的人，在「內容」把「需要指派」設成是。
+5. 把「概觀」的「應用程式（用戶端）識別碼」與「目錄（租用戶）識別碼」填進 `.env`：
+
+```bash
+ENTRA_CLIENT_ID=<應用程式（用戶端）識別碼>
+ENTRA_TENANT_ID=<目錄（租用戶）識別碼>
+# 選填：App Role → 本系統角色，逗號分隔；預設 AOI.QA=Qa
+ENTRA_ROLE_MAP=AOI.QA=Qa
+# 選填：沒辦法指派 App Role 的少數例外，用使用者的「物件識別碼」（oid）指定角色；App Role 優先
+ENTRA_OBJECT_ID_ROLES=<oid>=Qa
+```
+
+不需要 client secret：前端是公開用戶端（PKCE），後端只用 Entra 公開的金鑰驗簽章。
+
+多個租用戶（例如集團裡幾家子公司各有租用戶）時，`ENTRA_TENANT_ID=organizations`，並在 `ENTRA_ALLOWED_TENANT_IDS` 用逗號列出允許的租用戶 ID。**這份清單是必填的**：任何人都能免費自建一個 Entra 租用戶，`organizations` 不加限制等於誰都能登入，而且對方的管理員還能替自己指派 `AOI.QA` 變成品管人員；沒列清單的話 API 不會啟動。Microsoft 個人帳號（outlook.com 等）共用的租用戶 `9188040d-6c67-4c5b-b112-36a304b66dad` 也是任何人都能申請，不能列進清單（列了 API 不會啟動），`ENTRA_TENANT_ID` 也不能填 `consumers`。
+
+設定改完 `docker compose up -d` 重建 API 容器就生效（前端不用重建：client id 與 authority 是從 `GET /api/auth/config` 讀的）。`ENTRA_CLIENT_ID` 有填、其他欄位不對（不是 GUID、角色對照表寫錯、oid 對照表寫成 email）時 API 啟動失敗，log 會列出是哪個欄位。登入頁讀不到 `/api/auth/config`（API 5xx 或連不上）時會顯示「Microsoft 帳號登入暫時無法使用」，不會默默把按鈕藏起來。
+
+**怎麼測**
+
+- 沒有 Entra 租用戶也能測後端：`dotnet test --filter EntraApiTests` 用本地產生的 RSA 金鑰簽假的 ID token，OIDC metadata 換成固定的設定、或用假的 HTTP 端點餵給真的 `ConfigurationManager`，不會連 Microsoft。涵蓋正確登入、錯 `aud`、錯 `iss`、別的租用戶、個人帳號租用戶、多租用戶的允許清單內外、過期、簽發超過 10 分鐘、簽章錯、竄改內容、`alg: none`、alg confusion（拿公鑰 PEM 當 HS256 密鑰簽）、access token 冒充（`scp`、`idtyp`、`azp`、`appid`）、沒有 nonce、偽造或過期的 nonce、同一張 token 換兩次、亂填 `kid`、Microsoft 連不上、未啟用、設定錯誤時啟動失敗、第一次登入建帳號、再次登入沿用、App Role 與 oid 的角色對應與降級、同時第一次登入。
+- 有租用戶的話：照上面設定後用 `http://localhost:8080` 登入，`/api/auth/me` 的 `username` 是 `entra-<oid>`；在企業應用程式把自己指派到 `AOI.QA`，登出再登入就看得到匯入頁。
+
 ## 換成 SQL Server
 
 用 `Database:Provider`（`Oracle` 或 `SqlServer`，預設 Oracle）切換資料庫。兩個 provider 的 migration 分別放在 `src/AoiTracker.Migrations.Oracle`、`src/AoiTracker.Migrations.SqlServer`，API 啟動時依設定指向對應的 migration 專案。
@@ -225,12 +263,15 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 
 ## API
 
-除了登入與健康檢查，其他端點都要帶 `Authorization: Bearer <token>`。
+除了登入（`/api/auth/login`、`/api/auth/config`、`/api/auth/entra`、`/api/auth/entra/nonce`）與健康檢查，其他端點都要帶 `Authorization: Bearer <token>`。
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
 | POST | `/api/auth/login` | 帳號密碼換 token（8 小時有效） |
 | GET | `/api/auth/me` | 目前登入的人與角色 |
+| GET | `/api/auth/config` | 登入頁用的設定：Microsoft 登入有沒有啟用、MSAL 的 client id 與 authority；不用登入 |
+| POST | `/api/auth/entra/nonce` | 一次性的 nonce（10 分鐘內有效），給 MSAL 帶去 Entra；不用登入；未啟用回 404 |
+| POST | `/api/auth/entra` | Entra 的 ID token 換本系統的 token（body：`idToken`）；第一次登入自動建帳號；任何驗證失敗（含未啟用、nonce 用過）都回 401、訊息相同 |
 | POST | `/api/batches` | 上傳 CSV（上限 5 MB）；限品管人員；與別人同時匯入重疊的資料回 409 |
 | GET | `/api/batches` | 匯入紀錄，含來源（`Upload` 網頁上傳／`Inbox` 自動匯入） |
 | GET | `/api/results` | 查詢檢測結果，`from`、`to` 是台灣日期 |
@@ -253,4 +294,4 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 
 ## 還沒做
 
-接公司的單一登入（現在是示範帳號）、帳號管理畫面、部署到雲端、多個 API 實例同時跑（目前背景服務假設只有一個實例，取捨見 [design.md〈多個 API 實例〉](docs/design.md#多個-api-實例)）、收件夾改接 SFTP／網路磁碟並用 `SKIP LOCKED` 或訊息佇列分工。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。
+帳號管理畫面、部署到雲端、多個 API 實例同時跑（目前背景服務假設只有一個實例，取捨見 [design.md〈多個 API 實例〉](docs/design.md#多個-api-實例)）、收件夾改接 SFTP／網路磁碟並用 `SKIP LOCKED` 或訊息佇列分工。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。
