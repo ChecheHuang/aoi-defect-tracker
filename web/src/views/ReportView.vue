@@ -136,12 +136,12 @@ onMounted(() => Promise.all([load(), loadAlerts()]))
     <div v-if="agreement" class="card">
       <h3>AI 初判與人工複判</h3>
       <ul class="stats">
-        <li><span>一致率</span><b>{{ formatPercent(agreement.agreementRate) }}</b></li>
+        <li><span>一致率</span><b>{{ formatSampleRate({ count: agreement.agreed, outOf: agreement.compared, rate: agreement.agreementRate }) }}</b></li>
         <li><span>比較片數</span><b>{{ agreement.compared }}</b></li>
         <li><span>AI 說真不良、人判誤判</span><b>{{ agreement.aiDefectHumanFalseCall }}</b></li>
         <li><span>AI 說誤判、人判真不良</span><b class="ng">{{ agreement.aiFalseCallHumanDefect }}</b></li>
       </ul>
-      <p class="muted">只算這段期間已複判、且有 AI 建議的面板；同一片有多張影像時用最後一個建議。</p>
+      <p class="muted">只算這段期間已複判、且有 AI 建議的面板；同一片有多張影像時用最後一個建議。不到 30 片時只顯示片數。</p>
     </div>
 
     <div v-if="evaluation" class="card">
@@ -195,8 +195,8 @@ onMounted(() => Promise.all([load(), loadAlerts()]))
 
     <div v-if="alerts" class="card">
       <h3>最近的良率告警</h3>
-      <p v-if="!alerts.enabled" class="muted">沒有設定 webhook（ALERT_WEBHOOK_URL），告警停用。</p>
-      <table v-else-if="alerts.items.length">
+      <p v-if="!alerts.enabled" class="muted">沒有設定 webhook（ALERT_WEBHOOK_URL），告警目前停用：不會評估新的事件，下面是停用前留下的紀錄。</p>
+      <table v-if="alerts.items.length">
         <thead><tr><th>時間</th><th>機台</th><th>日期</th><th>規則</th><th>內容</th><th>送出</th></tr></thead>
         <tbody>
           <tr v-for="a in alerts.items" :key="a.id">
@@ -208,7 +208,7 @@ onMounted(() => Promise.all([load(), loadAlerts()]))
           </tr>
         </tbody>
       </table>
-      <p v-else class="muted">還沒有告警。</p>
+      <p v-else-if="alerts.enabled" class="muted">還沒有告警。</p>
     </div>
 
     <h3>各機台</h3>

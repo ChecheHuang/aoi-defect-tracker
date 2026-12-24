@@ -32,6 +32,7 @@ public sealed class InboxProcessor(AoiDbContext db, CsvImporter importer, Defect
     public async Task<InboxOutcome> ProcessCsvAsync(string path, CancellationToken ct)
     {
         var name = Path.GetFileName(path);
+        if (new FileInfo(path).Length == 0) return Reject(name: name, reason: "檔案是空的（0 byte）");
         if (new FileInfo(path).Length > BatchesController.MaxFileBytes)
             return Fail(name: name, reason: $"檔案超過 {BatchesController.MaxFileBytes / 1024 / 1024} MB，請分成幾個檔案");
 
@@ -66,6 +67,7 @@ public sealed class InboxProcessor(AoiDbContext db, CsvImporter importer, Defect
     {
         var name = Path.GetFileName(path);
         var serial = InboxFiles.PanelSerialOf(name) ?? throw new ArgumentException($"不是影像檔名：{name}", nameof(path));
+        if (new FileInfo(path).Length == 0) return Reject(name: name, reason: "檔案是空的（0 byte）");
         if (new FileInfo(path).Length > ImageFile.MaxBytes)
             return Fail(name: name, reason: $"影像檔不可超過 {ImageFile.MaxBytes / 1024 / 1024} MB");
 
@@ -74,10 +76,13 @@ public sealed class InboxProcessor(AoiDbContext db, CsvImporter importer, Defect
             .Where(r => r.PanelSerial == serial && r.AoiVerdict == AoiVerdict.Ng)
             .OrderByDescending(r => r.InspectedAtUtc)
             .FirstOrDefaultAsync(ct);
+        // 面板在、但每次都判 OK：等再久也接不上，馬上搬到 failed
+        if (result is null && await db.Results.AnyAsync(r => r.PanelSerial == serial, ct))
+            return Fail(name: name, reason: $"序號 {serial} 的檢測結果都是 AOI 判 OK，只有 NG 的面板需要瑕疵影像");
         if (result is null)
             return nowUtc - firstSeenUtc < waitForPanel
                 ? new InboxOutcome(InboxDisposition.Retry, "")
-                : Fail(name: name, reason: $"等了 {waitForPanel.TotalMinutes:0} 分鐘，仍找不到序號 {serial} 判 NG 的檢測結果（CSV 還沒匯入，或這片是 OK）");
+                : Fail(name: name, reason: $"等了 {waitForPanel.TotalMinutes:0} 分鐘，仍找不到序號 {serial} 的檢測結果（CSV 還沒匯入？）");
 
         try
         {
@@ -94,6 +99,9 @@ public sealed class InboxProcessor(AoiDbContext db, CsvImporter importer, Defect
             return Fail(name: name, reason: e.Message);
         }
     }
+
+    /// <summary>不用讀內容就知道處理不了的檔案（格式不收、檔名不合規則、空檔）。</summary>
+    public static InboxOutcome Reject(string name, string reason) => Fail(name: name, reason: reason);
 
     private static InboxOutcome Fail(string name, string reason) => new(InboxDisposition.Failed, $"{name}\n處理失敗：{reason}\n");
 

@@ -41,7 +41,7 @@
 | TotalRows | int | 檔案總列數 |
 | AcceptedRows | int | 成功匯入列數 |
 | Source | enum | `Upload`（網頁上傳）／`Inbox`（收件夾自動匯入） |
-| SourceFileSha256 | string(64)? | 自動匯入的檔案內容雜湊，唯一；手動上傳是 null。重啟後認出「已經匯入過」的檔案 |
+| SourceFileSha256 | string(64)? | 自動匯入、且每一列都沒錯的檔案內容雜湊，唯一；手動上傳或有錯誤列的是 null。重啟後認出「已經完整匯入過」的檔案；有錯誤列的檔案修好後可以重丟 |
 
 ### InspectionResult（一片面板的一次檢測）
 | 欄位 | 型別 | 說明 |
@@ -73,6 +73,7 @@
 | AiStatus | enum | `NotConfigured`／`Queued`（排隊中）／`Processing`（處理中）／`Succeeded`／`Failed`；佇列就是這一欄 |
 | AiVerdict、AiDefectType、AiConfidence、AiReason | | AI 建議：真不良或誤判、疑似缺陷類型、信心（0～1）、理由；只是建議，不改 ReviewStatus |
 | AiModel、AiError、AiAssessedAt | | 用的模型、失敗原因（概括，細節在 log）、初判完成時間 |
+| AiAttempts | int | 這一輪排隊以來被 worker 取走幾次；到 3 次還沒結果就記成失敗，重新初判時歸零 |
 | AiRequestedAt | DateTime? | 排隊中是進佇列的時間、處理中是 worker 取走的時間；與 AiStatus 一起當併發權杖，處理中超過 60 秒 worker 自動接手、人也可以重試 |
 
 影像檔本身放在檔案儲存（Docker volume），不進資料庫。
@@ -109,6 +110,7 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 
 驗證規則（每列獨立驗證，錯的列略過、記錄原因，其餘照常匯入）：
 - `machine_code` 必須是已存在的機台
+- `panel_serial` 必填，最多 30 字，只能有英數字與 `.`、`_`、`-`（收件夾的影像檔名用同一條規則）
 - `inspected_at` 必須是 `yyyy-MM-ddTHH:mm:ss`（產線台灣時間，不帶時區）
 - `verdict` 只能是 `OK`／`NG`
 - `verdict=NG` 時 `defect_type` 必填且需為合法值；`OK` 時必須空白
@@ -129,10 +131,10 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 | F7 | 匯出 Excel | `GET /api/reports/yield.xlsx?from&to` → 三個工作表：良率-依日、良率-依機台、缺陷分佈 |
 | F8 | 機台清單 | `GET /api/machines` |
 | F9 | 瑕疵影像 | `POST/GET /api/results/{id}/images`、`GET /api/images/{id}/content`、`POST /api/images/{id}/assessment`（重新排進佇列，202）；限 NG 面板，PNG／JPEG，上限 5 MB、單邊 10,000 像素、總像素 5,000 萬；上傳限品管人員；上傳存好就回應，AI 初判由背景 worker 處理；還在排隊或別人正在初判時重新初判回 409 |
-| F10 | AI 一致率 | `GET /api/reports/ai-agreement?from&to` |
+| F10 | AI 一致率 | `GET /api/reports/ai-agreement?from&to`；比較片數少於 30 時 `agreementRate` 為 null |
 | F12 | AI 初判評估 | `GET /api/reports/ai-evaluation?from&to` → 依 AOI 缺陷類型的混淆矩陣（AI 真不良／疑似誤判 × 人判真不良／誤判）、AI 與人都判真不良時類型是否與 AOI 相同、信心門檻 0.5／0.7／0.9 的涵蓋率與一致率。取圖規則同 F10。每個比例帶分子分母，分母少於 30 片時比例為 null |
 
-| F11 | 機台自動匯入 | 沒有 API：`Inbox:Path` 指定的資料夾裡，寫完的 `*.csv` 走 F1 同一套匯入，`{面板序號}[_任意].png／.jpg` 接到該序號最近一次判 NG 的面板並排進 AI 初判；處理完搬到 `processed/`（整份用不了的到 `failed/`），旁邊寫 `*.report.txt`；匯入紀錄的 Source 是 `Inbox` |
+| F11 | 機台自動匯入 | 沒有 API：`Inbox:Path` 指定的資料夾裡，寫完的 `*.csv` 走 F1 同一套匯入，`{面板序號}[#任意].png／.jpg` 接到該序號最近一次判 NG 的面板並排進 AI 初判；處理完搬到 `processed/`（整份用不了的、不收的影像格式、檔名不合規則、0 byte、面板判 OK 的影像到 `failed/`），旁邊寫 `*.report.txt`；匯入紀錄的 Source 是 `Inbox` |
 
 | F13 | 良率告警 | `GET /api/alerts?limit` → `{ enabled, items }`，最近的告警與送出狀態。通知以 `POST {"text": "..."}` 送到 `Alerts:WebhookUrl`，失敗重試（30 秒起加倍、最多 5 次） |
 

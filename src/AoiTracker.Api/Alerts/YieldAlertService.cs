@@ -1,5 +1,6 @@
 using AoiTracker.Api.Background;
 using AoiTracker.Api.Reports;
+using AoiTracker.Domain;
 using AoiTracker.Domain.Alerts;
 using AoiTracker.Infrastructure;
 using Microsoft.EntityFrameworkCore;
@@ -21,12 +22,25 @@ public sealed class YieldAlertService(
     /// 評估這些機台日。告警是附帶功能：評估失敗（例如資料庫剛好斷線）只記錯誤，不讓已經寫進去的匯入或複判變成失敗；
     /// 下一次同一天有匯入或複判時會再評估一次。
     /// </summary>
-    public async Task EvaluateAfterChangeAsync(IReadOnlyCollection<MachineDay> targets, CancellationToken ct)
+    public Task EvaluateAfterChangeAsync(IReadOnlyCollection<MachineDay> targets, CancellationToken ct) =>
+        targets.Count == 0 ? Task.CompletedTask : EvaluateSafelyAsync(loadTargets: _ => Task.FromResult(targets), ct: ct);
+
+    /// <summary>複判之後評估那片面板的機台日。查機台代碼也算在評估裡：沒啟用就不查，查失敗也不影響複判。</summary>
+    public Task EvaluateAfterReviewAsync(InspectionResult result, CancellationToken ct) =>
+        EvaluateSafelyAsync(
+            loadTargets: async token =>
+            {
+                var machineCode = await db.Machines.Where(m => m.Id == result.MachineId).Select(m => m.Code).SingleAsync(token);
+                return [YieldAlertRules.DayOf(machineCode: machineCode, inspectedAtUtc: result.InspectedAtUtc)];
+            },
+            ct: ct);
+
+    private async Task EvaluateSafelyAsync(Func<CancellationToken, Task<IReadOnlyCollection<MachineDay>>> loadTargets, CancellationToken ct)
     {
-        if (!options.Value.IsEnabled || targets.Count == 0) return;
+        if (!options.Value.IsEnabled) return;
         try
         {
-            await EvaluateAsync(targets: targets, ct: ct);
+            await EvaluateAsync(targets: await loadTargets(ct), ct: ct);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

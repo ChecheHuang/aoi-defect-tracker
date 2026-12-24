@@ -2,6 +2,8 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using AoiTracker.Api.Inbox;
+using AoiTracker.Infrastructure;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -167,16 +169,86 @@ public sealed class InboxApiTests(ApiFixture fixture) : IAsyncLifetime
     public async Task 影像檔依檔名接到對應的NG面板_排進AI初判()
     {
         Drop("inbox-img.csv", Csv("2026-09-06", "AOI-01,P-INB-IMG,{d}T10:00:00,NG,Scratch"));
-        Drop("P-INB-IMG_1.png", Png("inbox-img-1"));
+        Drop("P-INB-IMG#1.png", Png("inbox-img-1"));
 
         await ArchivedFile(Processed, "inbox-img.csv");
-        await ArchivedFile(Processed, "P-INB-IMG_1.png");
+        await ArchivedFile(Processed, "P-INB-IMG#1.png");
         var resultId = Assert.Single(await Results("2026-09-06")).GetProperty("id").GetInt64();
         var image = Assert.Single((await Qa.GetFromJsonAsync<JsonElement>($"/api/results/{resultId}/images")).EnumerateArray());
         var done = await AiWait.UntilDoneAsync(client: Qa, resultId: resultId, imageId: image.GetProperty("id").GetInt64());
 
         Assert.Equal(InboxProcessor.Uploader, image.GetProperty("uploadedBy").GetString());
         Assert.Equal("Succeeded", done.GetProperty("ai").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task 整份失敗的檔案_修好設定後丟回收件夾_要能匯入()
+    {
+        // 新機台 AOI-04 還沒建進系統，整份都是「未知的機台」→ failed
+        var csv = Csv("2026-09-07", "AOI-04,P-INB-NEW-1,{d}T10:00:00,OK,", "AOI-04,P-INB-NEW-2,{d}T10:00:01,NG,Mura");
+        Drop("inbox-new-machine.csv", csv);
+        await ArchivedFile(Failed, "inbox-new-machine.csv");
+
+        await AddMachine(code: "AOI-04");
+        Drop("inbox-new-machine.csv", csv);
+        var archived = await ArchivedFile(Processed, "inbox-new-machine.csv");
+
+        Assert.Contains("成功 2", await File.ReadAllTextAsync(archived + InboxFiles.ReportSuffix));
+        Assert.Equal(2, (await Results("2026-09-07")).Length);
+    }
+
+    [Fact]
+    public async Task 部分列失敗的檔案再丟一次_重新匯入_已匯入的列略過()
+    {
+        var csv = Csv("2026-09-08", "AOI-01,P-INB-PART-1,{d}T10:00:00,OK,", "AOI-99,P-INB-PART-2,{d}T10:00:01,OK,");
+        Drop("inbox-partial.csv", csv);
+        await ArchivedFile(Processed, "inbox-partial.csv");
+
+        Drop("inbox-partial.csv", csv);
+        var second = await WaitUntil(() => Archived(Processed, "inbox-partial.csv").ElementAtOrDefault(1), "第二份搬進 processed");
+        var report = await File.ReadAllTextAsync(second + InboxFiles.ReportSuffix);
+
+        // 有錯誤列的檔案不記雜湊，所以會真的再匯入一次（而不是「先前已自動匯入」），成功的那列被當成重複
+        Assert.Contains("成功 0、重複略過 1、錯誤 1", report);
+        Assert.Equal(2, (await BatchesNamed("inbox-partial.csv")).Length);
+    }
+
+    [Fact]
+    public async Task 收不了的影像格式與不合規則的檔名_搬到failed並說明()
+    {
+        Drop("P-INB-BMP.bmp", Png("inbox-bmp"));
+        Drop("面板一.png", Png("inbox-badname"));
+
+        Assert.Contains("PNG 或 JPEG", await File.ReadAllTextAsync(await ArchivedFile(Failed, "P-INB-BMP.bmp") + InboxFiles.ReportSuffix));
+        Assert.Contains("面板序號", await File.ReadAllTextAsync(await ArchivedFile(Failed, "面板一.png") + InboxFiles.ReportSuffix));
+    }
+
+    [Fact]
+    public async Task 影像對應的面板是AOI判OK_不用等_馬上搬到failed()
+    {
+        Drop("inbox-ok.csv", Csv("2026-09-09", "AOI-01,P-INB-OKPANEL,{d}T10:00:00,OK,"));
+        await ArchivedFile(Processed, "inbox-ok.csv");
+        var dropped = DateTime.UtcNow;
+        Drop("P-INB-OKPANEL.png", Png("inbox-okpanel"));
+
+        var archived = await ArchivedFile(Failed, "P-INB-OKPANEL.png");
+
+        Assert.Contains("AOI 判 OK", await File.ReadAllTextAsync(archived + InboxFiles.ReportSuffix));
+        // 等待時限是 2 秒（ImageWaitFor）；判 OK 的不必等到時限
+        Assert.True(DateTime.UtcNow - dropped < TimeSpan.FromSeconds(2));
+    }
+
+    // 機台清單是 migration 的種子資料，沒有新增機台的 API：測試直接寫進資料庫，模擬「部署了新機台」
+    private async Task AddMachine(string code)
+    {
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AoiDbContext>();
+        if (await db.Machines.AnyAsync(m => m.Code == code)) return;
+        // 種子資料用了明確的 Id，Oracle 的 identity 不會跟著前進，所以這裡也給明確的 Id；SQL Server 要先打開 IDENTITY_INSERT
+        var sql = db.Database.IsSqlServer()
+            ? "SET IDENTITY_INSERT [MACHINES] ON; INSERT INTO [MACHINES] ([Id], [Code], [Line]) VALUES (104, {0}, 'L3'); SET IDENTITY_INSERT [MACHINES] OFF;"
+            : "INSERT INTO \"MACHINES\" (\"Id\", \"Code\", \"Line\") VALUES (104, {0}, 'L3')";
+        await db.Database.ExecuteSqlRawAsync(sql, code);
     }
 
     [Fact]

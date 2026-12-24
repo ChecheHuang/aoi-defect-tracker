@@ -48,7 +48,7 @@ builder.Services.AddHostedService<AiAssessmentWorker>();
 // 機台自動匯入：Inbox:Path 沒設定就不啟用
 builder.Services.AddOptions<InboxOptions>()
     .Bind(builder.Configuration.GetSection(InboxOptions.Section))
-    .Validate(o => o.PollInterval > TimeSpan.Zero && o.StableFor >= TimeSpan.Zero && o.ImageWaitFor >= TimeSpan.Zero, "Inbox 的時間設定必須是正數")
+    .Validate(o => o.PollInterval > TimeSpan.Zero && o.StableFor >= TimeSpan.Zero && o.ImageWaitFor >= TimeSpan.Zero && o.EmptyFileGrace >= TimeSpan.Zero, "Inbox 的時間設定必須是正數")
     .ValidateOnStart();
 builder.Services.AddScoped<InboxProcessor>();
 builder.Services.AddHostedService<InboxWorker>();
@@ -62,7 +62,9 @@ builder.Services.AddOptions<AlertOptions>()
 builder.Services.AddSingleton<AlertSignal>();
 builder.Services.AddScoped<YieldAlertService>();
 builder.Services.AddScoped<AlertDispatcher>();
-builder.Services.AddHttpClient<WebhookSender>(client => client.Timeout = WebhookSender.Timeout);
+// webhook 網址本身就是密鑰（Slack 的密鑰在路徑裡）：HttpClient 預設會用 Information 記下完整網址，
+// 只遮 query string，所以把這個 client 的請求 log 全部拿掉；appsettings 也把這個分類調到 Warning，兩道都擋
+builder.Services.AddHttpClient<WebhookSender>(client => client.Timeout = WebhookSender.Timeout).RemoveAllLoggers();
 builder.Services.AddHostedService<AlertWorker>();
 
 var signingKey = TokenIssuer.CreateKey(builder.Configuration["Auth:SigningKey"]);

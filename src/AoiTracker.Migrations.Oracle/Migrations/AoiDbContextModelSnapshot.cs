@@ -166,6 +166,9 @@ namespace AoiTracker.Migrations.Oracle
                     b.Property<DateTime?>("AiAssessedAtUtc")
                         .HasColumnType("TIMESTAMP(7)");
 
+                    b.Property<int>("AiAttempts")
+                        .HasColumnType("NUMBER(10)");
+
                     b.Property<double?>("AiConfidence")
                         .HasColumnType("BINARY_DOUBLE");
 

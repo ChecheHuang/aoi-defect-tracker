@@ -16,8 +16,9 @@ public class InspectionBatch
     public int AcceptedRows { get; set; }
     public BatchSource Source { get; set; }
     /// <summary>
-    /// 自動匯入的檔案內容雜湊（手動上傳是 null）。唯一：程序在「寫進資料庫」與「把檔案搬走」之間中斷的話，
-    /// 重啟後同一個檔案還在收件夾裡，靠它認出「已經匯入過」，不會再匯入一次。
+    /// 自動匯入、而且每一列都沒錯的檔案內容雜湊（手動上傳、或有錯誤列的是 null）。唯一：程序在「寫進資料庫」
+    /// 與「把檔案搬走」之間中斷的話，重啟後同一個檔案還在收件夾裡，靠它認出「已經完整匯入過」，不再多一筆匯入紀錄。
+    /// 有錯誤列的不記，修好原因後同一份檔案再丟一次才補得進去。
     /// </summary>
     public string? SourceFileSha256 { get; set; }
 }

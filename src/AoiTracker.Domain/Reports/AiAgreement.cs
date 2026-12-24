@@ -12,6 +12,7 @@ public sealed record AiReviewPair(
     DefectType? AoiDefectType,
     ReviewStatus HumanStatus);
 
+/// <param name="AgreementRate">比較片數少於 <see cref="AiEvaluation.MinSampleForRate"/> 時是 null，跟初判評估同一條規則。</param>
 public sealed record AiAgreementSummary(
     int Compared,
     int Agreed,
@@ -35,7 +36,7 @@ public static class AiAgreement
         return new AiAgreementSummary(
             Compared: latestPerPanel.Count,
             Agreed: agreed,
-            AgreementRate: latestPerPanel.Count == 0 ? null : Math.Round((double)agreed / latestPerPanel.Count, 4),
+            AgreementRate: SampleRate.Of(count: agreed, outOf: latestPerPanel.Count).Rate,
             AiDefectHumanFalseCall: latestPerPanel.Count(p => p.AiVerdict == ReviewStatus.ConfirmedDefect && p.HumanStatus == ReviewStatus.FalseCall),
             AiFalseCallHumanDefect: latestPerPanel.Count(p => p.AiVerdict == ReviewStatus.FalseCall && p.HumanStatus == ReviewStatus.ConfirmedDefect));
     }

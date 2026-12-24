@@ -10,6 +10,9 @@
   <ItemGroup>
     <PackageReference Include="ClosedXML" Version="0.105.1" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.*" />
+    <!-- JwtBearer 與 SqlClient 經由 Microsoft.IdentityModel.Tokens 8.19.2 帶進 10.0.2，有已知弱點（GHSA-jhxf-6qff-p2jg，NU1903）；
+         直接引用修補後的版本，蓋過遞移相依。上游升級之後可以拿掉 -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" Version="10.0.*" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.*">

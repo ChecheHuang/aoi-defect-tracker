@@ -226,6 +226,34 @@ public class DefectImageTests
     }
 
     [Fact]
+    public void 一直在中途中斷_接手到上限就記成失敗_不再呼叫模型_人重新排隊後重新計次()
+    {
+        var image = NewImage();
+        var now = Now;
+        foreach (var _ in Enumerable.Range(0, DefectImage.MaxProcessingAttempts))
+        {
+            Assert.True(image.BeginProcessing(now));
+            now += DefectImage.StaleAfter;
+        }
+
+        var gaveUp = image.BeginProcessing(now);
+
+        Assert.False(gaveUp);
+        Assert.Equal((AiAssessmentStatus.Failed, DefectImage.MaxProcessingAttempts), (image.AiStatus, image.AiAttempts));
+        Assert.Contains("中途中斷", image.AiError);
+
+        image.BeginReassessment(now.AddSeconds(1));
+        Assert.Equal(0, image.AiAttempts);
+        Assert.True(image.BeginProcessing(now.AddSeconds(2)));
+    }
+
+    [Fact]
+    public void 處理中卻沒有開始時間的舊資料_當成卡住_可以接手()
+    {
+        Assert.True(DefectImage.CanStartProcessingAt(status: AiAssessmentStatus.Processing, requestedAtUtc: null, nowUtc: Now));
+    }
+
+    [Fact]
     public void 沒設定模型_排隊中直接記成沒設定_之後可以重新排隊()
     {
         var image = NewImage();

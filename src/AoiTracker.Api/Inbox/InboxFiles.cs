@@ -1,13 +1,16 @@
 using System.Text.RegularExpressions;
+using AoiTracker.Domain;
 
 namespace AoiTracker.Api.Inbox;
 
 public enum InboxFileKind
 {
-    /// <summary>不處理：暫存檔（機台寫到一半）、隱藏檔、不認得的副檔名。</summary>
+    /// <summary>不處理、留在原地：暫存檔（機台寫到一半）、隱藏檔、跟匯入無關的副檔名（.txt 等）。</summary>
     Ignored,
     Csv,
     Image,
+    /// <summary>看起來是要給系統的影像，但格式不收或檔名不合規則：搬到 failed 並寫原因，不要默默留在收件夾。</summary>
+    Unsupported,
 }
 
 /// <summary>某個檔案在某一輪掃描時看到的樣子。</summary>
@@ -31,8 +34,13 @@ public static partial class InboxFiles
     // 機台先寫成這些副檔名、寫完再改名：改名是原子的，看到正式檔名就代表內容完整
     private static readonly string[] TemporarySuffixes = [".tmp", ".part", ".partial", ".filepart"];
 
-    // 影像檔名：面板序號，後面可以接「_任何字」區分同一片的多張（P20261207-0001_2.png）
-    [GeneratedRegex(@"^(?<serial>[A-Za-z0-9-]{1,30})(_[^.]*)?\.(png|jpe?g)$", RegexOptions.IgnoreCase)]
+    // 機台常見的影像格式。這些副檔名的檔案一定是要給系統的，處理不了也要搬走、說明原因
+    private static readonly string[] AcceptedImageExtensions = [".png", ".jpg", ".jpeg"];
+    private static readonly string[] OtherImageExtensions = [".bmp", ".tif", ".tiff", ".gif", ".webp"];
+
+    // 影像檔名：面板序號（跟 CSV 同一條規則），後面可以接「#任何字」區分同一片的多張（P20261207-0001#2.png）。
+    // 分隔符號用 # 而不是 _：序號本身可以有 _ 和 .，用 _ 的話 LOT_0001.png 會被拆成序號 LOT
+    [GeneratedRegex("^(?<serial>" + PanelSerial.Pattern + @")(#[^.]*)?\.(png|jpe?g)$", RegexOptions.IgnoreCase)]
     private static partial Regex ImageNamePattern();
 
     public static InboxFileKind Classify(string name)
@@ -40,8 +48,20 @@ public static partial class InboxFiles
         if (name.StartsWith('.') || TemporarySuffixes.Any(s => name.EndsWith(s, StringComparison.OrdinalIgnoreCase)))
             return InboxFileKind.Ignored;
         if (name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)) return InboxFileKind.Csv;
-        return ImageNamePattern().IsMatch(name) ? InboxFileKind.Image : InboxFileKind.Ignored;
+        if (ImageNamePattern().IsMatch(name)) return InboxFileKind.Image;
+        return HasExtension(name, AcceptedImageExtensions) || HasExtension(name, OtherImageExtensions)
+            ? InboxFileKind.Unsupported
+            : InboxFileKind.Ignored;
     }
+
+    /// <summary>為什麼處理不了（<see cref="InboxFileKind.Unsupported"/> 的檔案）。</summary>
+    public static string UnsupportedReason(string name) =>
+        HasExtension(name, AcceptedImageExtensions)
+            ? $"影像檔名要是面板序號，例如 P20261207-0001.png，同一片多張用 P20261207-0001#2.png（{PanelSerial.Rule}）"
+            : "只收 PNG 或 JPEG 影像，BMP、TIFF 等格式要先在機台端轉檔";
+
+    private static bool HasExtension(string name, string[] extensions) =>
+        extensions.Any(e => name.EndsWith(e, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>影像檔名對應的面板序號（轉大寫，跟 CSV 匯入一樣）；不是影像檔名回 null。</summary>
     public static string? PanelSerialOf(string imageName)
@@ -55,11 +75,13 @@ public static partial class InboxFiles
     /// 這是給「機台直接寫正式檔名、沒有用暫存檔改名」的情況；有用暫存檔的，改名後再等一下也無妨。
     /// 程序重啟後紀錄是空的，只是重新等一次，不會漏也不會重複處理（重複由資料庫擋）。
     /// </summary>
+    /// <param name="emptyFileGrace">0 byte 的檔案要等更久才處理（當成失敗）：機台可能先建檔、過一下才開始寫。</param>
     public static InboxScan Observe(
         IReadOnlyDictionary<string, InboxObservation> previous,
         IReadOnlyCollection<InboxFileSnapshot> current,
         DateTime nowUtc,
-        TimeSpan stableFor)
+        TimeSpan stableFor,
+        TimeSpan emptyFileGrace)
     {
         var observations = current
             .Where(f => Classify(f.Name) != InboxFileKind.Ignored)
@@ -75,7 +97,7 @@ public static partial class InboxFiles
 
         // CSV 先處理：同一輪一起丟進來的影像，才找得到剛匯入的面板
         var ready = observations
-            .Where(o => o.Value.SizeBytes > 0 && nowUtc - o.Value.UnchangedSinceUtc >= stableFor)
+            .Where(o => nowUtc - o.Value.UnchangedSinceUtc >= (o.Value.SizeBytes > 0 ? stableFor : emptyFileGrace))
             .Select(o => new InboxReadyFile(Name: o.Key, Kind: Classify(o.Key), FirstSeenUtc: o.Value.FirstSeenUtc))
             .OrderBy(f => f.Kind == InboxFileKind.Csv ? 0 : 1)
             .ThenBy(f => f.Name, StringComparer.Ordinal)

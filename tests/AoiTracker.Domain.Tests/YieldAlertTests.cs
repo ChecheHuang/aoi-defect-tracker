@@ -173,4 +173,23 @@ public class YieldAlertDeliveryTests
         Assert.Equal((AlertDeliveryStatus.Failed, YieldAlert.MaxAttempts), (alert.DeliveryStatus, alert.Attempts));
         Assert.False(YieldAlert.IsDue(status: alert.DeliveryStatus, nextAttemptAtUtc: alert.NextAttemptAtUtc, nowUtc: now.AddDays(1)));
     }
+
+    [Fact]
+    public void 每次都在送到一半中斷_沒來得及記失敗_次數用完就放棄_不會超過上限()
+    {
+        var alert = NewAlert();
+        var now = Now;
+        // 取走後就沒有下文（程序掛掉），租約到了再被取走
+        foreach (var _ in Enumerable.Range(0, YieldAlert.MaxAttempts))
+        {
+            Assert.True(alert.BeginAttempt(now));
+            now += YieldAlert.SendLease;
+        }
+
+        var sent = alert.BeginAttempt(now);
+
+        Assert.False(sent);
+        Assert.Equal((AlertDeliveryStatus.Failed, YieldAlert.MaxAttempts), (alert.DeliveryStatus, alert.Attempts));
+        Assert.NotNull(alert.LastError);
+    }
 }

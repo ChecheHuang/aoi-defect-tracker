@@ -1,6 +1,5 @@
 using AoiTracker.Api.Alerts;
 using AoiTracker.Domain;
-using AoiTracker.Domain.Alerts;
 using AoiTracker.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -83,10 +82,8 @@ public class ResultsController(AoiDbContext db, YieldAlertService alerts, TimePr
         db.ReviewEvents.Add(result.ApplyReview(decision));
         await db.SaveChangesAsync(ct);
 
-        // 複判會改變誤判率：已經存好才評估「誤判率突然升高」，評估失敗不影響複判
-        var machineCode = await db.Machines.Where(m => m.Id == result.MachineId).Select(m => m.Code).SingleAsync(ct);
-        await alerts.EvaluateAfterChangeAsync(
-            targets: [YieldAlertRules.DayOf(machineCode: machineCode, inspectedAtUtc: result.InspectedAtUtc)], ct: ct);
+        // 複判會改變誤判率：已經存好才評估「誤判率突然升高」，評估失敗（含查機台代碼）不影響複判
+        await alerts.EvaluateAfterReviewAsync(result: result, ct: ct);
         return NoContent();
     }
 

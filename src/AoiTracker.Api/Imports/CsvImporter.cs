@@ -9,7 +9,7 @@ namespace AoiTracker.Api.Imports;
 
 public sealed record ImportResult(int BatchId, string FileName, int TotalRows, int Accepted, int Duplicates, IReadOnlyList<RowError> Errors);
 
-/// <summary>這次匯入從哪裡來。自動匯入要帶檔案內容的雜湊，重啟後才認得出「已經匯入過」。</summary>
+/// <summary>這次匯入從哪裡來。自動匯入要帶檔案內容的雜湊，重啟後才認得出「已經完整匯入過」。</summary>
 public sealed record ImportOrigin
 {
     public BatchSource Source { get; }
@@ -61,7 +61,9 @@ public sealed class CsvImporter(AoiDbContext db, YieldAlertService alerts, TimeP
             TotalRows = outcome.TotalRows,
             AcceptedRows = newRows.Count,
             Source = origin.Source,
-            SourceFileSha256 = origin.FileSha256,
+            // 只有每一列都沒錯的檔案才記雜湊（「這份已經完整匯入」）。有錯誤列的檔案不記：修好設定（例如新增機台）
+            // 之後把同一份檔案再丟一次要能補進去，已經匯入的列本來就會被去重略過，重丟是安全的
+            SourceFileSha256 = outcome.Errors.Count == 0 ? origin.FileSha256 : null,
         };
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);

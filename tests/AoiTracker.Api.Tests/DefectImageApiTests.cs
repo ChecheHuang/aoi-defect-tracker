@@ -184,6 +184,46 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task 處理中卻沒有開始時間的舊資料_worker當成卡住接手()
+    {
+        // 加 AiRequestedAtUtc 欄位之前就停在處理中的列：遷移後是「處理中＋NULL」，不接手的話前端會一直輪詢
+        var id = await ImportPanel(date: "2026-10-24", serial: "P-IMG-24");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.7);
+        var imageId = await SeedImage(resultId: id, marker: "img-24", arrange: image => image.BeginProcessing(DateTime.UtcNow));
+        using (var scope = fixture.Factory.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<AoiDbContext>().DefectImages
+                .Where(i => i.Id == imageId)
+                .ExecuteUpdateAsync(s => s.SetProperty(i => i.AiRequestedAtUtc, (DateTime?)null));
+
+        fixture.WakeAiWorker();
+        var done = await AiWait.UntilDoneAsync(client: Qa, resultId: id, imageId: imageId);
+
+        Assert.Equal("Succeeded", done.GetProperty("ai").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task 一直在中途中斷_接手次數用完_記成失敗_不再呼叫模型()
+    {
+        var id = await ImportPanel(date: "2026-10-25", serial: "P-IMG-25");
+        var before = fixture.Gemini.Received.Count;
+
+        // 已經被取走 3 次、每次都沒下文，最後一次也已經卡超過 60 秒
+        var imageId = await SeedImage(resultId: id, marker: "img-25", arrange: image =>
+        {
+            var start = DateTime.UtcNow - DefectImage.StaleAfter * (DefectImage.MaxProcessingAttempts + 1);
+            foreach (var n in Enumerable.Range(0, DefectImage.MaxProcessingAttempts))
+                image.BeginProcessing(start + DefectImage.StaleAfter * n);
+        });
+        fixture.WakeAiWorker();
+        var done = await AiWait.UntilDoneAsync(client: Qa, resultId: id, imageId: imageId);
+
+        Assert.Equal("Failed", done.GetProperty("ai").GetProperty("status").GetString());
+        Assert.Contains("中途中斷", done.GetProperty("ai").GetProperty("error").GetString());
+        Assert.True(done.GetProperty("ai").GetProperty("canReassess").GetBoolean());
+        Assert.Equal(before, fixture.Gemini.Received.Count);
+    }
+
+    [Fact]
     public async Task 檢視者可以看影像清單與影像檔_不能上傳也不能重試()
     {
         var id = await ImportPanel(date: "2026-10-02", serial: "P-IMG-2");
@@ -523,7 +563,8 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
 
         Assert.Equal(2, summary.GetProperty("compared").GetInt32());
         Assert.Equal(1, summary.GetProperty("agreed").GetInt32());
-        Assert.Equal(0.5, summary.GetProperty("agreementRate").GetDouble());
+        // 只有 2 片：跟初判評估一樣，樣本不夠不給百分比
+        Assert.Equal(JsonValueKind.Null, summary.GetProperty("agreementRate").ValueKind);
         Assert.Equal(1, summary.GetProperty("aiDefectHumanFalseCall").GetInt32());
     }
 

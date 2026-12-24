@@ -20,14 +20,15 @@ public sealed class AiAssessmentQueue(
         var staleBefore = now - DefectImage.StaleAfter;
         // 先進先出；卡住的那張開始時間比較早，會排在前面先被接手
         var image = await db.DefectImages
+            // 處理中卻沒有開始時間的（加這個欄位之前就停在處理中的舊資料）也算卡住，跟 Domain 的判斷一致
             .Where(i => i.AiStatus == AiAssessmentStatus.Queued
-                        || (i.AiStatus == AiAssessmentStatus.Processing && i.AiRequestedAtUtc <= staleBefore))
+                        || (i.AiStatus == AiAssessmentStatus.Processing && (i.AiRequestedAtUtc == null || i.AiRequestedAtUtc <= staleBefore)))
             .OrderBy(i => i.AiRequestedAtUtc)
             .ThenBy(i => i.Id)
             .FirstOrDefaultAsync(ct);
         if (image is null) return false;
 
-        image.BeginProcessing(now);
+        var shouldAssess = image.BeginProcessing(now);
         try
         {
             await db.SaveChangesAsync(ct);
@@ -39,7 +40,8 @@ public sealed class AiAssessmentQueue(
             return true;
         }
 
-        await AssessAsync(image: image, ct: ct);
+        // 接手次數用完、已經記成失敗：不再呼叫模型
+        if (shouldAssess) await AssessAsync(image: image, ct: ct);
         db.ChangeTracker.Clear();
         return true;
     }
@@ -63,7 +65,7 @@ public sealed class AiAssessmentQueue(
             catch (Exception e) when (!ct.IsCancellationRequested && IsAssessmentFailure(e))
             {
                 // 失敗記在影像上，由人決定要不要重新初判。畫面只顯示概括的原因，細節（可能含服務端的專案資訊）只留在 log
-                logger.Log(IsFileMissing(e) ? LogLevel.Error : LogLevel.Warning, e, "影像 {ImageId} 的 AI 初判失敗", image.Id);
+                logger.Log(IsFileProblem(e) ? LogLevel.Error : LogLevel.Warning, e, "影像 {ImageId} 的 AI 初判失敗", image.Id);
                 image.RecordFailure(error: Describe(e), assessedAtUtc: clock.GetUtcNow().UtcDateTime);
             }
         }
@@ -81,10 +83,12 @@ public sealed class AiAssessmentQueue(
         // 其他資料庫錯誤往外丟給 worker 記 log；這張停在處理中，超過 DefectImage.StaleAfter 後 worker 會再接手
     }
 
-    private static bool IsFileMissing(Exception e) => e is FileNotFoundException or DirectoryNotFoundException;
+    // 檔案層級的問題要有人處理（volume 被清掉、權限錯），記成錯誤；模型的問題通常過一下就好
+    private static bool IsFileProblem(Exception e) => e is IOException or UnauthorizedAccessException;
 
+    // 檔案讀不到（不見了、沒權限、I/O 錯誤）也記成失敗：留在處理中只會每 60 秒被接手、再失敗一次
     private static bool IsAssessmentFailure(Exception e) =>
-        e is HttpRequestException or TaskCanceledException or AiResponseException || IsFileMissing(e);
+        e is HttpRequestException or TaskCanceledException or AiResponseException or IOException or UnauthorizedAccessException;
 
     private static string Describe(Exception e) => e switch
     {
@@ -92,6 +96,7 @@ public sealed class AiAssessmentQueue(
         AiResponseException => "視覺模型的回應格式不正確，請稍後重新初判",
         HttpRequestException { StatusCode: { } status } => $"視覺模型服務回應 HTTP {(int)status}，請稍後重新初判",
         FileNotFoundException or DirectoryNotFoundException => "影像檔不存在，請聯絡系統管理員",
+        IOException or UnauthorizedAccessException => "讀不到影像檔，請聯絡系統管理員",
         _ => "連不上視覺模型服務，請稍後重新初判",
     };
 }

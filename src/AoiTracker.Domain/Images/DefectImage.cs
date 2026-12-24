@@ -43,8 +43,14 @@ public class DefectImage
     /// 搶輸的、或已經被別人接手的那次，結果寫不回去，不會互蓋。
     /// </summary>
     public DateTime? AiRequestedAtUtc { get; private set; }
+    /// <summary>
+    /// 這一輪排隊以來被 worker 取走幾次。正常一次就有結果；一直被接手代表每次都在半路中斷
+    /// （程序重啟、寫回資料庫失敗），到 <see cref="MaxProcessingAttempts"/> 就記成失敗，不再無限重來、燒模型的額度。
+    /// </summary>
+    public int AiAttempts { get; private set; }
 
     public const int MaxErrorLength = 500;
+    public const int MaxProcessingAttempts = 3;
 
     /// <summary>
     /// 處理中超過這麼久還沒結果，就當成中斷（例如程序在等模型時重啟），worker 會自動接手，人也可以按重新初判。
@@ -100,17 +106,32 @@ public class DefectImage
         AiStatus = AiAssessmentStatus.Queued;
         AiRequestedAtUtc = nowUtc;
         AiError = null;
+        // 人決定再試一次：重新計次
+        AiAttempts = 0;
     }
 
-    /// <summary>worker 取走這張影像開始初判：排隊中的，或處理中卡太久（上一個 worker 中斷）的。</summary>
+    /// <summary>
+    /// worker 取走這張影像開始初判：排隊中的，或處理中卡太久（上一個 worker 中斷）的。
+    /// 已經被取走 <see cref="MaxProcessingAttempts"/> 次都沒結果的，改記成失敗並回 false：呼叫端不要再呼叫模型。
+    /// </summary>
     /// <exception cref="AssessmentInProgressException">已經有別的 worker 在處理，或不在佇列裡。</exception>
-    public void BeginProcessing(DateTime nowUtc)
+    public bool BeginProcessing(DateTime nowUtc)
     {
         if (!CanStartProcessingAt(status: AiStatus, requestedAtUtc: AiRequestedAtUtc, nowUtc: nowUtc))
             throw new AssessmentInProgressException();
 
-        AiStatus = AiAssessmentStatus.Processing;
         AiRequestedAtUtc = nowUtc;
+        if (AiAttempts >= MaxProcessingAttempts)
+        {
+            AiStatus = AiAssessmentStatus.Failed;
+            AiError = $"初判處理了 {MaxProcessingAttempts} 次都在中途中斷，請稍後重新初判";
+            AiAssessedAtUtc = nowUtc;
+            return false;
+        }
+
+        AiStatus = AiAssessmentStatus.Processing;
+        AiAttempts++;
+        return true;
     }
 
     public void RecordSuggestion(AiSuggestion suggestion, string model, DateTime assessedAtUtc)

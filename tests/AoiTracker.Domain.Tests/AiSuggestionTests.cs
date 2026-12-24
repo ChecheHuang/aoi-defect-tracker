@@ -68,7 +68,18 @@ public class AiAgreementTests
             Pair(resultId: 4, ai: ReviewStatus.ConfirmedDefect, human: ReviewStatus.ConfirmedDefect),
         ]);
 
-        Assert.Equal(new AiAgreementSummary(Compared: 4, Agreed: 2, AgreementRate: 0.5, AiDefectHumanFalseCall: 1, AiFalseCallHumanDefect: 1), summary);
+        // 只有 4 片：不給百分比
+        Assert.Equal(new AiAgreementSummary(Compared: 4, Agreed: 2, AgreementRate: null, AiDefectHumanFalseCall: 1, AiFalseCallHumanDefect: 1), summary);
+    }
+
+    [Fact]
+    public void 比較片數夠多才算一致率()
+    {
+        var pairs = Enumerable.Range(1, 30)
+            .Select(i => Pair(resultId: i, ai: ReviewStatus.ConfirmedDefect, human: i <= 24 ? ReviewStatus.ConfirmedDefect : ReviewStatus.FalseCall))
+            .ToList();
+
+        Assert.Equal(0.8, AiAgreement.Summarize(pairs).AgreementRate);
     }
 
     [Fact]

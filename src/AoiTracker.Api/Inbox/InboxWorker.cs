@@ -15,6 +15,8 @@ public sealed class InboxOptions
     public TimeSpan StableFor { get; set; } = TimeSpan.FromSeconds(3);
     /// <summary>影像比 CSV 早到時，最多等這麼久；還找不到面板就搬進 failed。</summary>
     public TimeSpan ImageWaitFor { get; set; } = TimeSpan.FromMinutes(10);
+    /// <summary>0 byte 的檔案連續這麼久沒變，才當成空檔搬進 failed。</summary>
+    public TimeSpan EmptyFileGrace { get; set; } = TimeSpan.FromMinutes(1);
 
     public bool IsEnabled => !string.IsNullOrWhiteSpace(Path);
 }
@@ -63,7 +65,9 @@ public sealed class InboxWorker(IServiceScopeFactory scopes, IOptions<InboxOptio
             .EnumerateFiles()
             .Select(f => new InboxFileSnapshot(Name: f.Name, SizeBytes: f.Length, LastWriteUtc: f.LastWriteTimeUtc))
             .ToList();
-        var scan = InboxFiles.Observe(previous: _observations, current: snapshots, nowUtc: clock.GetUtcNow().UtcDateTime, stableFor: settings.StableFor);
+        var scan = InboxFiles.Observe(
+            previous: _observations, current: snapshots, nowUtc: clock.GetUtcNow().UtcDateTime,
+            stableFor: settings.StableFor, emptyFileGrace: settings.EmptyFileGrace);
         _observations = scan.Observations;
 
         // 一次一個檔案依序處理：同時丟進來的幾個檔案不會互相搶同一批資料
@@ -91,18 +95,22 @@ public sealed class InboxWorker(IServiceScopeFactory scopes, IOptions<InboxOptio
         await using (var scope = scopes.CreateAsyncScope())
         {
             var processor = scope.ServiceProvider.GetRequiredService<InboxProcessor>();
-            outcome = file.Kind == InboxFileKind.Csv
-                ? await processor.ProcessCsvAsync(path, ct)
-                : await processor.ProcessImageAsync(
-                    path: path, firstSeenUtc: file.FirstSeenUtc, nowUtc: clock.GetUtcNow().UtcDateTime, waitForPanel: settings.ImageWaitFor, ct: ct);
+            outcome = file.Kind switch
+            {
+                InboxFileKind.Csv => await processor.ProcessCsvAsync(path, ct),
+                InboxFileKind.Image => await processor.ProcessImageAsync(
+                    path: path, firstSeenUtc: file.FirstSeenUtc, nowUtc: clock.GetUtcNow().UtcDateTime, waitForPanel: settings.ImageWaitFor, ct: ct),
+                _ => InboxProcessor.Reject(name: file.Name, reason: InboxFiles.UnsupportedReason(file.Name)),
+            };
         }
         if (outcome.Disposition == InboxDisposition.Retry) return;
 
         var folder = outcome.Disposition == InboxDisposition.Processed ? InboxFiles.ProcessedFolder : InboxFiles.FailedFolder;
         var archived = System.IO.Path.Combine(root, folder, InboxFiles.ArchivedName(name: file.Name, processedAtUtc: clock.GetUtcNow().UtcDateTime));
-        // 先寫報告再搬檔：中斷在兩步之間的話，下一輪會再處理一次，而資料庫已經認得這個檔案（雜湊），只會再搬一次
-        await File.WriteAllTextAsync(archived + InboxFiles.ReportSuffix, outcome.Report, ct);
+        // 先搬檔再寫報告：搬檔失敗（被鎖住、被別的實例搬走）時不會留下一份沒有檔案的報告，下一輪重試也不會越積越多。
+        // 中斷在兩步之間的話，檔案已經在 processed／failed、只少了報告
         File.Move(path, archived, overwrite: false);
+        await File.WriteAllTextAsync(archived + InboxFiles.ReportSuffix, outcome.Report, CancellationToken.None);
         _observations = _observations.Where(o => o.Key != file.Name).ToDictionary();
         logger.LogInformation("收件夾的 {File} 處理完，搬到 {Folder}", file.Name, folder);
     }

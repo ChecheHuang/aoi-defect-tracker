@@ -165,6 +165,9 @@ namespace AoiTracker.Migrations.SqlServer
                     b.Property<DateTime?>("AiAssessedAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("AiAttempts")
+                        .HasColumnType("int");
+
                     b.Property<double?>("AiConfidence")
                         .HasColumnType("float");
 

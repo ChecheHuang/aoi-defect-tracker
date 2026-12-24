@@ -48,7 +48,7 @@ flowchart LR
 
 匯入 CSV 時每一列分開驗證，有問題的列會跳過並回報第幾行、哪裡錯，其他列照常寫入。同一片面板重複匯入會自動略過。
 
-除了在網頁上傳，機台也可以把 CSV（以及選用的瑕疵影像）丟進共用資料夾（收件夾），API 裡的背景服務每幾秒掃一次，用同一套驗證與去重匯入，處理完搬到 `processed/`（或整份用不了時搬到 `failed/`），旁邊放一份報告（成功幾列、哪幾行錯）。機台寫到一半的檔案不會被讀：先寫成 `.tmp`／`.part` 再改名的檔案，改名後才處理；直接寫正式檔名的，要大小與修改時間連續 3 秒沒變才處理。影像檔名用面板序號（`P20261207-0003.png`，同一片多張可以加 `_2`），會接到那片判 NG 的面板、排進 AI 初判。匯入紀錄會標明來源是「網頁上傳」還是「自動匯入」。
+除了在網頁上傳，機台也可以把 CSV（以及選用的瑕疵影像）丟進共用資料夾（收件夾），API 裡的背景服務每幾秒掃一次，用同一套驗證與去重匯入，處理完搬到 `processed/`（或整份用不了時搬到 `failed/`），旁邊放一份報告（成功幾列、哪幾行錯）。有錯誤列的檔案修好原因（例如新機台建進系統）後，同一份檔案可以再丟一次補匯入，已經進去的列會被當成重複略過。機台寫到一半的檔案不會被讀：先寫成 `.tmp`／`.part` 再改名的檔案，改名後才處理；直接寫正式檔名的，要大小與修改時間連續 3 秒沒變才處理。影像檔名用面板序號（`P20261207-0003.png`，同一片多張用 `P20261207-0003#2.png`；序號規則跟 CSV 一樣，只能有英數字與 `.`、`_`、`-`），會接到那片判 NG 的面板、排進 AI 初判。BMP、TIFF 之類不收的格式、檔名不合規則的影像、0 byte 的檔案，會搬到 `failed/` 並寫原因；跟匯入無關的檔案（例如 `.txt`）不處理，留在原地。匯入紀錄會標明來源是「網頁上傳」還是「自動匯入」。
 
 複判成誤判的面板會被算回良品，所以報表裡有兩種良率：機台判定的 AOI 良率，以及扣掉誤判後的實際良率。判錯了可以改判，但要填理由；每一次複判與改判（誰、何時、從什麼改成什麼、備註）都新增一筆歷史，只增不改。
 
@@ -90,7 +90,7 @@ flowchart LR
 - **Discord**：頻道設定 → 整合 → Webhook，複製網址後在結尾加上 `/slack`（Discord 的 Slack 相容端點才吃 `text` 欄位）。
 - **Teams**：用 Workflows（Power Automate）的「收到 webhook 要求時張貼到頻道」，在流程裡把要求內容的 `text` 欄位放進訊息；Workflows 的範本預設吃的是 Adaptive Card 格式，所以要改流程，或在中間放一個轉格式的小服務。
 
-webhook 網址本身就是密鑰，只放在 `.env`，不要 commit。
+webhook 網址本身就是密鑰（Slack 的密鑰在路徑裡），只放在 `.env`，不要 commit；API 也不會把它寫進 log（送 webhook 的 HttpClient 關掉了請求 log）。
 
 ## 實作上的幾個決定
 
@@ -137,7 +137,7 @@ docker compose up -d --build  # Oracle + API + 前端（Nginx），第一次會�
 
 ```bash
 docker compose cp samples/aoi-20261207.csv api:/data/inbox/
-docker compose cp samples/images/scratch.png api:/data/inbox/P20261207-0012.png   # 影像檔名是面板序號，要是判 NG 的那片
+docker compose cp samples/images/scratch.png api:/data/inbox/P20261207-0012.png   # 影像檔名是面板序號，要是判 NG 的那片（多張用 P20261207-0012#2.png）
 docker compose exec api ls /data/inbox/processed /data/inbox/failed            # 處理完的檔案與報告（*.report.txt）
 ```
 
@@ -146,7 +146,9 @@ docker compose exec api ls /data/inbox/processed /data/inbox/failed            #
 在本機看良率告警，不用送到外部服務：`webhook-demo` 這個 profile 會多起一個假的接收端（`scripts/webhook-receiver.py`，只把收到的內容印在 log）。在空的資料庫匯入 `samples/` 的範例檔，AOI-03 有 4 天低於 92%，就會看到 4 則通知：
 
 ```bash
-ALERT_WEBHOOK_URL=http://webhook-receiver:8080/aoi docker compose --profile webhook-demo up -d   # 或把這個網址寫進 .env
+# .env 加一行：ALERT_WEBHOOK_URL=http://webhook-receiver:8080/aoi
+#（Git Bash 也可以不改 .env，在指令前面加 ALERT_WEBHOOK_URL=...；PowerShell 用 $env:ALERT_WEBHOOK_URL="..." 先設好）
+docker compose --profile webhook-demo up -d
 docker compose cp samples/aoi-20261208.csv api:/data/inbox/
 docker compose logs -f webhook-receiver
 # webhook-receiver-1  | 收到 webhook /aoi：'【良率告警】AOI-03 2026-12-08 實際良率 90.20%（500 片，待複判 49 片暫算不良），低於門檻 92.00%'

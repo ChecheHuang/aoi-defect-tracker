@@ -57,6 +57,27 @@ public class InspectionCsvTests
         Assert.Equal("P002", Assert.Single(outcome.Rows).PanelSerial);
     }
 
+    [Theory]
+    [InlineData("LOT_0001.A-2", true)]
+    [InlineData("P 001", false)]
+    [InlineData("P#001", false)]
+    [InlineData("面板001", false)]
+    [InlineData("", false)]
+    [InlineData("P012345678901234567890123456789", false)]
+    public void 面板序號只能有英數字與點底線連字號_最多30字(string serial, bool valid)
+    {
+        Assert.Equal(valid, PanelSerial.IsValid(serial));
+    }
+
+    [Fact]
+    public void CSV的面板序號不合規則_那一列算錯()
+    {
+        var outcome = InspectionCsv.Parse(
+            "machine_code,panel_serial,inspected_at,verdict,defect_type\nAOI-01,P#1,2026-12-13T08:00:00,OK,\n", new HashSet<string> { "AOI-01" });
+
+        Assert.Contains("面板序號", Assert.Single(outcome.Errors).Reason);
+    }
+
     [Fact]
     public void 面板序號一律轉成大寫()
     {

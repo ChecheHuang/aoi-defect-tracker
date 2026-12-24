@@ -3,9 +3,11 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using AoiTracker.Api.Alerts;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 namespace AoiTracker.Api.Tests;
@@ -44,6 +46,33 @@ public sealed class FakeWebhookHandler : HttpMessageHandler
     protected override void Dispose(bool disposing) { }
 }
 
+/// <summary>收集所有 log，用來確認敏感資訊（webhook 網址）沒有被寫出去。</summary>
+public sealed class CollectingLoggerProvider : ILoggerProvider
+{
+    private readonly List<string> _messages = [];
+
+    public IReadOnlyList<string> Messages
+    {
+        get { lock (_messages) return [.. _messages]; }
+    }
+
+    public ILogger CreateLogger(string categoryName) => new Collector(this, categoryName);
+
+    public void Dispose() { }
+
+    private sealed class Collector(CollectingLoggerProvider owner, string category) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (owner._messages) owner._messages.Add($"{category}: {formatter(state, exception)} {exception}");
+        }
+    }
+}
+
 /// <summary>
 /// 良率告警：每個測試一個設了 webhook 的 host（門檻調小，測試資料才不用上百片），webhook 換成假的 handler。
 /// 時鐘可以快轉，重試不用真的等 30 秒。
@@ -56,16 +85,21 @@ public sealed class AlertApiTests(ApiFixture fixture) : IAsyncLifetime
 
     private readonly FakeWebhookHandler _webhook = new();
     private readonly FakeTimeProvider _clock = new(DateTimeOffset.UtcNow);
+    private readonly CollectingLoggerProvider _logs = new();
+    private const string WebhookUrl = "http://webhook.test/hooks/T000/B000/secret-token";
     private WebApplicationFactory<Program> _factory = null!;
     private HttpClient Qa { get; set; } = null!;
 
     public async Task InitializeAsync()
     {
-        _factory = fixture.Factory.WithWebHostBuilder(host => host.ConfigureTestServices(services =>
+        _factory = fixture.Factory.WithWebHostBuilder(host => host
+            // 這個 provider 收所有等級（不受 appsettings 的等級設定影響），確認 HttpClient 的請求 log 真的拿掉了
+            .ConfigureLogging(logging => logging.AddProvider(_logs).AddFilter<CollectingLoggerProvider>(category: null, level: LogLevel.Trace))
+            .ConfigureTestServices(services =>
         {
             services.Configure<AlertOptions>(o =>
             {
-                o.WebhookUrl = "http://webhook.test/hooks/aoi";
+                o.WebhookUrl = WebhookUrl;
                 o.MinActualYield = 0.92;
                 o.MinPanels = 5;
                 o.FalseCallRateIncrease = 0.3;
@@ -127,6 +161,9 @@ public sealed class AlertApiTests(ApiFixture fixture) : IAsyncLifetime
         Assert.Equal("【良率告警】AOI-03 2026-08-01 實際良率 80.00%（10 片，待複判 2 片暫算不良），低於門檻 92.00%", Assert.Single(texts));
         // 要帶 Content-Length：只看這個標頭的接收端，收到 chunked 的請求會讀到空內容
         Assert.All(_webhook.ContentLengths, length => Assert.NotNull(length));
+        // webhook 網址就是密鑰（Slack 的在路徑裡），不能出現在任何 log
+        Assert.DoesNotContain(_logs.Messages, m => m.Contains("secret-token"));
+        Assert.Contains(_logs.Messages, m => m.Contains("良率告警") || m.Contains("YieldAlert"));
         var delivered = (JsonElement)alert;
         Assert.Equal(("LowActualYield", 1), (delivered.GetProperty("rule").GetString(), delivered.GetProperty("attempts").GetInt32()));
     }

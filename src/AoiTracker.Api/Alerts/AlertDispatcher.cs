@@ -23,7 +23,7 @@ public sealed class AlertDispatcher(AoiDbContext db, WebhookSender sender, TimeP
             .FirstOrDefaultAsync(ct);
         if (alert is null) return false;
 
-        alert.BeginAttempt(now);
+        var shouldSend = alert.BeginAttempt(now);
         try
         {
             await db.SaveChangesAsync(ct);
@@ -31,6 +31,12 @@ public sealed class AlertDispatcher(AoiDbContext db, WebhookSender sender, TimeP
         catch (DbUpdateConcurrencyException)
         {
             // 別的 worker 先取走了
+            db.ChangeTracker.Clear();
+            return true;
+        }
+        if (!shouldSend)
+        {
+            logger.LogWarning("告警 {AlertId} 已經試了 {Attempts} 次，放棄", alert.Id, alert.Attempts);
             db.ChangeTracker.Clear();
             return true;
         }

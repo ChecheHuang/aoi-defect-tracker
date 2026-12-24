@@ -63,13 +63,23 @@ public class YieldAlert
     public static bool IsDue(AlertDeliveryStatus status, DateTime nextAttemptAtUtc, DateTime nowUtc) =>
         status == AlertDeliveryStatus.Pending && nextAttemptAtUtc <= nowUtc;
 
-    /// <summary>開始送一次：次數加一，下次時間先推到租約結束（送成功或失敗會再改）。</summary>
-    public void BeginAttempt(DateTime nowUtc)
+    /// <summary>
+    /// 開始送一次：次數加一，下次時間先推到租約結束（送成功或失敗會再改）。
+    /// 次數已經用完（例如前幾次都在送到一半時程序掛掉、沒來得及記失敗）就直接放棄並回 false：呼叫端不要再送。
+    /// </summary>
+    public bool BeginAttempt(DateTime nowUtc)
     {
         if (!IsDue(status: DeliveryStatus, nextAttemptAtUtc: NextAttemptAtUtc, nowUtc: nowUtc))
             throw new InvalidOperationException($"告警 {Id} 現在不該送（{DeliveryStatus}，下次 {NextAttemptAtUtc:O}）");
+        if (Attempts >= MaxAttempts)
+        {
+            DeliveryStatus = AlertDeliveryStatus.Failed;
+            LastError ??= $"送了 {MaxAttempts} 次都沒有結果";
+            return false;
+        }
         Attempts++;
         NextAttemptAtUtc = nowUtc + SendLease;
+        return true;
     }
 
     public void RecordDelivered(DateTime nowUtc)

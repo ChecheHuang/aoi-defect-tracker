@@ -18,8 +18,6 @@ public static class InspectionCsv
 {
     public static readonly string[] Header = ["machine_code", "panel_serial", "inspected_at", "verdict", "defect_type"];
 
-    private const int MaxPanelSerialLength = 30;
-
     public static ParseOutcome Parse(string content, IReadOnlySet<string> knownMachineCodes)
     {
         var lines = content.TrimStart('﻿')
@@ -62,8 +60,8 @@ public static class InspectionCsv
 
         if (!knownMachineCodes.Contains(machineCode))
             return (null, Fail($"未知的機台代碼：{machineCode}"));
-        if (panelSerial.Length is 0 or > MaxPanelSerialLength)
-            return (null, Fail($"面板序號必填且不超過 {MaxPanelSerialLength} 字"));
+        if (!PanelSerial.IsValid(panelSerial))
+            return (null, Fail($"{PanelSerial.Rule}：{panelSerial}"));
         if (!DateTime.TryParseExact(inspectedAt, "yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
             return (null, Fail($"檢測時間格式錯誤（需為 yyyy-MM-ddTHH:mm:ss）：{inspectedAt}"));
         if (!TaiwanTime.IsReasonable(DateOnly.FromDateTime(local)))
