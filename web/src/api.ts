@@ -20,7 +20,10 @@ export interface ImportResult {
   errors: RowError[]
 }
 
-export interface Batch { id: number; fileName: string; importedAtUtc: string; totalRows: number; acceptedRows: number }
+// Upload：品管人員在網頁上傳；Inbox：機台丟進共用資料夾，由背景服務自動匯入
+export type BatchSource = 'Upload' | 'Inbox'
+
+export interface Batch { id: number; fileName: string; importedAtUtc: string; totalRows: number; acceptedRows: number; source: BatchSource }
 
 export interface InspectionResult {
   id: number
@@ -45,7 +48,8 @@ export interface ReviewEvent {
   note: string | null
 }
 
-export type AiAssessmentStatus = 'NotConfigured' | 'Pending' | 'Succeeded' | 'Failed'
+// Queued：排隊等背景 worker；Processing：worker 正在等模型
+export type AiAssessmentStatus = 'NotConfigured' | 'Queued' | 'Processing' | 'Succeeded' | 'Failed'
 
 // 視覺模型的初判建議。只是參考：不會改變複判狀態
 export interface AiSuggestion {
@@ -57,7 +61,7 @@ export interface AiSuggestion {
   model: string | null
   error: string | null
   assessedAtUtc: string | null
-  // 這一次初判開始的時間；處理中太久就當成中斷，可以重試
+  // 這一次初判的時間點（排隊或被 worker 取走）；處理中太久就當成中斷，可以重試
   requestedAtUtc: string | null
   // 查詢當下（伺服器時間）能不能重新初判；不用瀏覽器的時鐘自己算
   canReassess: boolean
@@ -186,13 +190,14 @@ export const getReviews = (id: number) => request<ReviewEvent[]>(`/api/results/$
 
 export const getImages = (resultId: number) => request<DefectImage[]>(`/api/results/${resultId}/images`)
 
-// 上傳後後端會等視覺模型回應（約數秒），回傳時已帶著 AI 建議或失敗原因
+// 存好就回應，AI 初判在背景排隊；回傳時通常是「排隊中」，之後重抓清單看結果
 export function uploadImage({ resultId, file }: { resultId: number; file: File }): Promise<DefectImage> {
   const form = new FormData()
   form.append('file', file)
   return request(`/api/results/${resultId}/images`, { method: 'POST', body: form })
 }
 
+// 重新排進 AI 初判的佇列，回傳排隊後的狀態（202）
 export const reassessImage = (imageId: number) =>
   request<DefectImage>(`/api/images/${imageId}/assessment`, { method: 'POST' })
 

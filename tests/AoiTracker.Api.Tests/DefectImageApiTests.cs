@@ -59,11 +59,40 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
             .GetProperty("id").GetInt64();
     }
 
+    // 上傳並等背景 worker 初判完。每個上傳影像的測試都要等完：佇列是共用的，
+    // 沒等完的影像會拖到下一個測試才被處理，吃掉下一個測試設定的假回應
     private async Task<JsonElement> Upload(long resultId, byte[] content, HttpClient? client = null)
+    {
+        var queued = await UploadQueued(resultId, content, client);
+        return await AiWait.UntilDoneAsync(client: client ?? Qa, resultId: resultId, imageId: queued.GetProperty("id").GetInt64());
+    }
+
+    // 只上傳、不等初判：回傳的是上傳當下的狀態
+    private async Task<JsonElement> UploadQueued(long resultId, byte[] content, HttpClient? client = null)
     {
         var response = await (client ?? Qa).PostAsync($"/api/results/{resultId}/images", ImageForm(content));
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return await ReadJson(response);
+    }
+
+    private Task<JsonElement> WaitForAi(long resultId, JsonElement image, HttpClient? client = null) =>
+        AiWait.UntilDoneAsync(client: client ?? Qa, resultId: resultId, imageId: image.GetProperty("id").GetInt64());
+
+    // 直接在資料庫建一張影像（含檔案），用來模擬「程序重啟前留下的」佇列狀態；不會叫醒 worker
+    private async Task<long> SeedImage(long resultId, string marker, Action<DefectImage> arrange)
+    {
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AoiDbContext>();
+        var file = ImageFile.Create(Png(marker));
+        var now = DateTime.UtcNow;
+        var image = DefectImage.Create(
+            result: await db.Results.SingleAsync(r => r.Id == resultId), file: file,
+            storageKey: DefectImage.StorageKeyFor(id: Guid.NewGuid(), uploadedAtUtc: now, extension: file.Extension), uploadedBy: "qa", uploadedAtUtc: now);
+        arrange(image);
+        await scope.ServiceProvider.GetRequiredService<IImageStore>().SaveAsync(image.StorageKey, file.Content, CancellationToken.None);
+        db.DefectImages.Add(image);
+        await db.SaveChangesAsync();
+        return image.Id;
     }
 
     private async Task<string?> ReviewStatusOf(string date, long id)
@@ -104,6 +133,57 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task 上傳不等模型_立即回應排隊中_結果由背景worker寫回()
+    {
+        var id = await ImportPanel(date: "2026-10-20", serial: "P-IMG-20");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Particle", confidence: 0.75);
+        fixture.Gemini.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = fixture.Gemini.Hold;
+
+        // 模型還卡著，上傳就已經回應了（要是上傳還在等模型，這裡會逾時）
+        var queued = await UploadQueued(id, Png("img-20")).WaitAsync(TimeSpan.FromSeconds(10));
+        await fixture.Gemini.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        var whileWaiting = (await ReadJson(await Qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray().Single().GetProperty("ai");
+        release.SetResult();
+        var done = await WaitForAi(id, queued);
+
+        Assert.Contains(queued.GetProperty("ai").GetProperty("status").GetString(), new[] { "Queued", "Processing" });
+        Assert.Equal("Processing", whileWaiting.GetProperty("status").GetString());
+        Assert.False(whileWaiting.GetProperty("canReassess").GetBoolean());
+        Assert.Equal(("Succeeded", "Particle"), (done.GetProperty("ai").GetProperty("status").GetString(), done.GetProperty("ai").GetProperty("defectType").GetString()));
+    }
+
+    [Fact]
+    public async Task 程序重啟前留下的排隊中影像_worker輪詢時會接著處理()
+    {
+        // 直接在資料庫留一張「排隊中」、不叫醒 worker：等於程序在排進佇列後就重啟了，只能靠輪詢撿起來
+        var id = await ImportPanel(date: "2026-10-21", serial: "P-IMG-21");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.66);
+
+        var imageId = await SeedImage(resultId: id, marker: "img-21", arrange: _ => { });
+        var done = await AiWait.UntilDoneAsync(client: Qa, resultId: id, imageId: imageId);
+
+        Assert.Equal(("Succeeded", 0.66), (done.GetProperty("ai").GetProperty("status").GetString(), done.GetProperty("ai").GetProperty("confidence").GetDouble()));
+    }
+
+    [Fact]
+    public async Task 處理中卡住超過60秒_例如worker在等模型時程序重啟_worker自動接手()
+    {
+        var id = await ImportPanel(date: "2026-10-22", serial: "P-IMG-22");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Mura", confidence: 0.55);
+        var before = fixture.Gemini.Received.Count;
+
+        // 上一個 worker 在 61 秒前取走、之後就沒消息了
+        var imageId = await SeedImage(resultId: id, marker: "img-22",
+            arrange: image => image.BeginProcessing(DateTime.UtcNow - DefectImage.StaleAfter - TimeSpan.FromSeconds(1)));
+        fixture.WakeAiWorker();
+        var done = await AiWait.UntilDoneAsync(client: Qa, resultId: id, imageId: imageId);
+
+        Assert.Equal(("Succeeded", "Mura"), (done.GetProperty("ai").GetProperty("status").GetString(), done.GetProperty("ai").GetProperty("defectType").GetString()));
+        Assert.Equal(before + 1, fixture.Gemini.Received.Count);
+    }
+
+    [Fact]
     public async Task 檢視者可以看影像清單與影像檔_不能上傳也不能重試()
     {
         var id = await ImportPanel(date: "2026-10-02", serial: "P-IMG-2");
@@ -131,6 +211,7 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
 
         var response = await Qa.PostAsync($"/api/results/{id}/images", ImageForm(Png("img-3"), fileName: "../../evil.png"));
         var image = await ReadJson(response);
+        await WaitForAi(id, image);
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var files = Directory.GetFiles(fixture.ImageRoot, "*", SearchOption.AllDirectories);
@@ -179,9 +260,14 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
         Assert.DoesNotContain("overloaded", error);
 
         fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Particle", confidence: 0.7);
-        var retried = await ReadJson(await Qa.PostAsync($"/api/images/{imageId}/assessment", null));
+        var accepted = await Qa.PostAsync($"/api/images/{imageId}/assessment", null);
+        var requeued = await ReadJson(accepted);
+        var retried = await WaitForAi(id, requeued);
         var again = await Qa.PostAsync($"/api/images/{imageId}/assessment", null);
 
+        // 重新初判也只是排進佇列，馬上回 202
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+        Assert.Equal(JsonValueKind.Null, requeued.GetProperty("ai").GetProperty("error").ValueKind);
         Assert.Equal("Succeeded", retried.GetProperty("ai").GetProperty("status").GetString());
         Assert.Equal("Particle", retried.GetProperty("ai").GetProperty("defectType").GetString());
         // 已經有建議的不重跑：同一張圖的建議固定下來，一致率才有意義
@@ -246,6 +332,7 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
 
         var response = await Qa.PostAsync($"/api/results/{id}/images", ImageForm(Jpeg, fileName: "photo.png"));
         var image = await ReadJson(response);
+        await WaitForAi(id, image);
         var content = await Qa.GetAsync($"/api/images/{image.GetProperty("id").GetInt64()}/content");
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
@@ -264,31 +351,30 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
             otherQa.PostAsync($"/api/results/{id}/images", ImageForm(Png("img-13"))));
 
         Assert.Equal([HttpStatusCode.Created, HttpStatusCode.BadRequest], responses.Select(r => r.StatusCode).OrderBy(s => s == HttpStatusCode.BadRequest));
-        Assert.Single((await ReadJson(await Qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray());
+        var stored = Assert.Single((await ReadJson(await Qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray());
+        await WaitForAi(id, stored);
         // 沒寫進資料庫的那份檔案也要清掉
         Assert.Single(Directory.GetFiles(fixture.ImageRoot, "*", SearchOption.AllDirectories), f => File.ReadAllBytes(f).SequenceEqual(Png("img-13")));
     }
 
     [Fact]
-    public async Task 上傳還在等模型時按重新初判_處理中還沒逾時_回409()
+    public async Task 上傳後worker還在等模型時按重新初判_處理中還沒逾時_回409()
     {
         // 這裡的 409 來自 Domain 的時間檢查：讀出來就是「處理中、還沒超過 60 秒」，不會送 UPDATE。
-        // 資料庫併發權杖擋下的情況見「讀出來之後被別人搶先開始」與「卡住超過 60 秒被接手」兩個測試
+        // 資料庫併發權杖擋下的情況見「讀出來之後被別人搶先開始」與「卡住超過 60 秒被重新排隊」兩個測試
         var id = await ImportPanel(date: "2026-10-14", serial: "P-IMG-14");
         fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Scratch", confidence: 0.9);
         fixture.Gemini.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = fixture.Gemini.Hold;
 
-        var uploading = Qa.PostAsync($"/api/results/{id}/images", ImageForm(Png("img-14")));
+        var queued = await UploadQueued(id, Png("img-14"));
         await fixture.Gemini.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        var imageId = (await ReadJson(await Qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray().Single().GetProperty("id").GetInt64();
-        var meanwhile = await Qa.PostAsync($"/api/images/{imageId}/assessment", null);
+        var meanwhile = await Qa.PostAsync($"/api/images/{queued.GetProperty("id").GetInt64()}/assessment", null);
         release.SetResult();
-        var uploaded = await uploading;
+        var done = await WaitForAi(id, queued);
 
         Assert.Equal(HttpStatusCode.Conflict, meanwhile.StatusCode);
-        Assert.Equal(HttpStatusCode.Created, uploaded.StatusCode);
-        Assert.Equal("Succeeded", (await ReadJson(uploaded)).GetProperty("ai").GetProperty("status").GetString());
+        Assert.Equal("Succeeded", done.GetProperty("ai").GetProperty("status").GetString());
     }
 
     [Fact]
@@ -296,21 +382,24 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
     {
         var id = await ImportPanel(date: "2026-10-15", serial: "P-IMG-15");
         fixture.Gemini.Respond = () => FakeGeminiHandler.Json(HttpStatusCode.ServiceUnavailable, "{}");
-        var imageId = (await Upload(id, Png("img-15"))).GetProperty("id").GetInt64();
+        var failed = await Upload(id, Png("img-15"));
+        var imageId = failed.GetProperty("id").GetInt64();
         var otherQa = await fixture.ClientAsAsync("qa2");
         fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.7);
         fixture.Gemini.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = fixture.Gemini.Hold;
         var before = fixture.Gemini.Received.Count;
 
-        // 第一個已經把狀態搶成處理中、正卡在等模型
-        var first = Qa.PostAsync($"/api/images/{imageId}/assessment", null);
+        // 第一個已經排進佇列、worker 取走後正卡在等模型
+        var first = await Qa.PostAsync($"/api/images/{imageId}/assessment", null);
         await fixture.Gemini.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
         var second = await otherQa.PostAsync($"/api/images/{imageId}/assessment", null);
         release.SetResult();
+        var done = await WaitForAi(id, failed);
 
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await first).StatusCode);
+        Assert.Equal("Succeeded", done.GetProperty("ai").GetProperty("status").GetString());
         Assert.Equal(before + 1, fixture.Gemini.Received.Count);
     }
 
@@ -325,7 +414,8 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
         using var scope = fixture.Factory.Services.CreateScope();
         var staleImage = await scope.ServiceProvider.GetRequiredService<AoiDbContext>().DefectImages.SingleAsync(i => i.Id == imageId);
         fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Particle", confidence: 0.8);
-        Assert.Equal(HttpStatusCode.OK, (await (await fixture.ClientAsAsync("qa2")).PostAsync($"/api/images/{imageId}/assessment", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, (await (await fixture.ClientAsAsync("qa2")).PostAsync($"/api/images/{imageId}/assessment", null)).StatusCode);
+        await AiWait.UntilDoneAsync(client: Qa, resultId: id, imageId: imageId);
         var before = fixture.Gemini.Received.Count;
 
         // A 照記憶體裡的狀態判斷可以重試，但 UPDATE 帶著舊的 AiStatus／AiRequestedAtUtc 當條件，一列都更新不到
@@ -338,37 +428,37 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task 卡住超過60秒被別人接手_原本那次的結果寫不回去()
+    public async Task 卡住超過60秒被人重新排隊_原本那次的結果寫不回去()
     {
-        // 用可以手動快轉的時鐘，不必真的等 60 秒
+        // 用可以手動快轉的時鐘，不必真的等 60 秒。這個 factory 不跑自己的 worker，佇列只由主 factory 的 worker（真的時鐘）處理
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         await using var factory = fixture.Factory.WithWebHostBuilder(host => host.ConfigureTestServices(services =>
-            services.AddSingleton<TimeProvider>(clock)));
+        {
+            services.AddSingleton<TimeProvider>(clock);
+            ApiFixture.RemoveBackgroundWorkers(services);
+        }));
         var qa = await fixture.ClientAsAsync("qa", factory);
         var qa2 = await fixture.ClientAsAsync("qa2", factory);
         var id = await ImportPanel(date: "2026-10-18", serial: "P-IMG-18");
 
-        // 上傳的那次卡在等模型，它拿到的會是「真不良」
+        // worker 取走後卡在等模型，它拿到的會是「真不良」
         fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Scratch", confidence: 0.9);
         fixture.Gemini.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = fixture.Gemini.Hold;
-        var uploading = qa.PostAsync($"/api/results/{id}/images", ImageForm(Png("img-18")));
+        var queued = await UploadQueued(id, Png("img-18"), client: qa);
+        fixture.WakeAiWorker();
         await fixture.Gemini.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        var imageId = (await ReadJson(await qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray().Single().GetProperty("id").GetInt64();
 
-        // 超過 60 秒還沒結果，視為中斷；qa2 接手，拿到「疑似誤判」
+        // 超過 60 秒還沒結果，視為中斷；qa2 重新排隊，下一次 worker 拿到「疑似誤判」
         clock.Advance(DefectImage.StaleAfter + TimeSpan.FromSeconds(1));
         fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.6);
-        var takeOver = await qa2.PostAsync($"/api/images/{imageId}/assessment", null);
+        var takeOver = await qa2.PostAsync($"/api/images/{queued.GetProperty("id").GetInt64()}/assessment", null);
         release.SetResult();
-        var uploaded = await uploading;
+        var done = await WaitForAi(id, queued, client: qa);
 
-        Assert.Equal(HttpStatusCode.OK, takeOver.StatusCode);
-        Assert.Equal(HttpStatusCode.Created, uploaded.StatusCode);
-        // 原本那次寫回時被併發權杖擋下、結果丟掉；回應與資料庫都是接手那次的結果
-        Assert.Equal("FalseCall", (await ReadJson(uploaded)).GetProperty("ai").GetProperty("verdict").GetString());
-        var current = (await ReadJson(await qa.GetAsync($"/api/results/{id}/images"))).EnumerateArray().Single().GetProperty("ai");
-        Assert.Equal(("Succeeded", "FalseCall"), (current.GetProperty("status").GetString(), current.GetProperty("verdict").GetString()));
+        Assert.Equal(HttpStatusCode.Accepted, takeOver.StatusCode);
+        // 卡住的那次寫回時被併發權杖擋下、結果丟掉；留下的是重新排隊之後那次的結果
+        Assert.Equal(("Succeeded", "FalseCall"), (done.GetProperty("ai").GetProperty("status").GetString(), done.GetProperty("ai").GetProperty("verdict").GetString()));
     }
 
     [Fact]
@@ -401,12 +491,15 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
     public async Task 沒設定金鑰_影像照常上傳與檢視_只是沒有AI建議()
     {
         await using var withoutKey = fixture.Factory.WithWebHostBuilder(host => host.ConfigureTestServices(services =>
-            services.Configure<GeminiOptions>(o => o.ApiKey = "")));
+        {
+            services.Configure<GeminiOptions>(o => o.ApiKey = "");
+            ApiFixture.RemoveBackgroundWorkers(services);
+        }));
         var qa = await fixture.ClientAsAsync("qa", withoutKey);
         var id = await ImportPanel(date: "2026-10-07", serial: "P-IMG-7");
         var before = fixture.Gemini.Received.Count;
 
-        var image = await Upload(id, Png("img-7"), client: qa);
+        var image = await UploadQueued(id, Png("img-7"), client: qa);
         var content = await qa.GetAsync($"/api/images/{image.GetProperty("id").GetInt64()}/content");
 
         Assert.Equal("NotConfigured", image.GetProperty("ai").GetProperty("status").GetString());

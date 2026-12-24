@@ -12,13 +12,13 @@ namespace AoiTracker.Api.Controllers;
 [Route("api/batches")]
 public class BatchesController(AoiDbContext db, CsvImporter importer) : ControllerBase
 {
-    // 一天一台約 500 列 × 60 bytes，5 MB 夠匯入好幾天
-    private const long MaxFileBytes = 5 * 1024 * 1024;
+    // 一天一台約 500 列 × 60 bytes，5 MB 夠匯入好幾天。自動匯入用同一個上限
+    public const long MaxFileBytes = 5 * 1024 * 1024;
     // 整個請求比檔案本身多出 multipart 的分隔線與標頭。請求上限放寬一點，
     // 剛好 5 MB 的檔案才進得來，超過的也才輪得到下面的檢查回中文訊息
     private const long MultipartOverheadBytes = 64 * 1024;
 
-    public sealed record BatchDto(int Id, string FileName, DateTime ImportedAtUtc, int TotalRows, int AcceptedRows);
+    public sealed record BatchDto(int Id, string FileName, DateTime ImportedAtUtc, int TotalRows, int AcceptedRows, BatchSource Source);
 
     /// <summary>上傳 AOI 檢測結果 CSV。錯誤列略過並回報，其餘照常匯入。</summary>
     [HttpPost]
@@ -38,7 +38,7 @@ public class BatchesController(AoiDbContext db, CsvImporter importer) : Controll
 
         using var reader = new StreamReader(file.OpenReadStream(), Encoding.UTF8);
         var content = await reader.ReadToEndAsync(ct);
-        return await importer.ImportAsync(fileName: file.FileName, content: content, ct: ct);
+        return await importer.ImportAsync(fileName: file.FileName, content: content, origin: ImportOrigin.Upload, ct: ct);
     }
 
     /// <summary>匯入紀錄，最新的在前。</summary>
@@ -47,6 +47,6 @@ public class BatchesController(AoiDbContext db, CsvImporter importer) : Controll
         await db.Batches
             .OrderByDescending(b => b.ImportedAtUtc)
             .Take(100)
-            .Select(b => new BatchDto(b.Id, b.FileName, b.ImportedAtUtc, b.TotalRows, b.AcceptedRows))
+            .Select(b => new BatchDto(b.Id, b.FileName, b.ImportedAtUtc, b.TotalRows, b.AcceptedRows, b.Source))
             .ToListAsync(ct);
 }

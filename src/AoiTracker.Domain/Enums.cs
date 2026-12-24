@@ -30,3 +30,10 @@ public enum ReviewStatus
     ConfirmedDefect,
     FalseCall,
 }
+
+// 匯入紀錄的來源：品管人員在網頁上傳，或機台丟進共用資料夾由背景服務自動匯入
+public enum BatchSource
+{
+    Upload,
+    Inbox,
+}

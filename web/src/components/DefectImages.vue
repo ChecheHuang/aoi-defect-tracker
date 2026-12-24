@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, fetchImageUrl, getImages, reassessImage, uploadImage, type AiSuggestion, type DefectImage } from '../api'
-import { AI_STATUS_LABELS, AI_VERDICT_LABELS, DEFECT_LABELS, formatPercent, formatTaipei } from '../format'
+import { AI_STATUS_LABELS, AI_VERDICT_LABELS, DEFECT_LABELS, formatPercent, formatTaipei, uploaderLabel } from '../format'
 
 const props = defineProps<{ resultId: number; canUpload: boolean }>()
 // 讓複判畫面在按鈕旁邊對照最新的建議
 const emit = defineEmits<{ suggestion: [AiSuggestion | null] }>()
 
-// 有影像在處理中時，每隔一段時間重抓清單：拿到結果、或卡太久變成可以重試時，畫面才會跟著變
-const PENDING_REFRESH_MS = 10_000
+// AI 初判在背景做，結果只能靠重抓清單拿到：有影像在排隊或處理中時每隔一段時間重抓，
+// 拿到結果、或卡太久變成可以重試時，畫面才會跟著變。模型一張約 2～3 秒，所以間隔不用太長
+const PENDING_REFRESH_MS = 3_000
 const HTTP_CONFLICT = 409
 
 const images = ref<DefectImage[]>([])
@@ -29,7 +30,7 @@ const describe = (e: unknown, fallback: string) => (e instanceof ApiError ? e.me
 // 能不能重試由後端用伺服器時間算好（失敗、沒設定金鑰、或處理中卡太久）；瀏覽器的時鐘可能跟伺服器差很多
 function scheduleRefreshWhilePending() {
   clearTimeout(refreshTimer)
-  if (isUnmounted || !images.value.some((i) => i.ai.status === 'Pending')) return
+  if (isUnmounted || !images.value.some((i) => i.ai.status === 'Queued' || i.ai.status === 'Processing')) return
   refreshTimer = setTimeout(refreshList, PENDING_REFRESH_MS)
 }
 
@@ -68,7 +69,7 @@ async function upload(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  busy.value = '上傳中，等視覺模型初判…'
+  busy.value = '上傳中…'
   error.value = ''
   try {
     const image = await uploadImage({ resultId: props.resultId, file })
@@ -86,7 +87,7 @@ async function upload(event: Event) {
 }
 
 async function retry(image: DefectImage) {
-  busy.value = '重新初判中…'
+  busy.value = '重新排隊中…'
   error.value = ''
   try {
     replaceImage(await reassessImage(image.id))
@@ -135,7 +136,7 @@ onUnmounted(() => {
     <figure v-if="selected" class="viewer">
       <img v-if="urls[selected.id]" :src="urls[selected.id]" :alt="`瑕疵影像 ${selected.id}`" />
       <figcaption class="muted">
-        {{ selected.uploadedByName ?? selected.uploadedBy }}・{{ formatTaipei(selected.uploadedAtUtc) }}・{{ Math.round(selected.sizeBytes / 1024) }} KB
+        {{ uploaderLabel(selected) }}・{{ formatTaipei(selected.uploadedAtUtc) }}・{{ Math.round(selected.sizeBytes / 1024) }} KB
       </figcaption>
       <div class="ai" :class="selected.ai.status">
         <template v-if="selected.ai.status === 'Succeeded'">

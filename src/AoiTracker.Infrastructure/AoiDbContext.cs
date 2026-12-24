@@ -40,6 +40,10 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             e.ToTable("INSPECTION_BATCHES");
             e.Property(b => b.FileName).HasMaxLength(260);
             e.Property(b => b.ImportedAtUtc).HasConversion(UtcConverter);
+            e.Property(b => b.Source).HasConversion<string>().HasMaxLength(10);
+            e.Property(b => b.SourceFileSha256).HasMaxLength(64);
+            // 同一個檔案只自動匯入一次（手動上傳是 null，不受限制）
+            e.HasIndex(b => b.SourceFileSha256).IsUnique();
         });
 
         modelBuilder.Entity<InspectionResult>(e =>
@@ -108,6 +112,8 @@ public class AoiDbContext(DbContextOptions<AoiDbContext> options) : DbContext(op
             e.HasIndex(i => i.StorageKey).IsUnique();
             // 同一片面板不重複存同一張圖；也是「列出這片面板的影像」用的索引
             e.HasIndex(i => new { i.ResultId, i.Sha256 }).IsUnique();
+            // AI 初判 worker 每幾秒查一次「排隊中、或處理中卡太久」的影像，依時間先進先出
+            e.HasIndex(i => new { i.AiStatus, i.AiRequestedAtUtc }).HasDatabaseName("IX_DEFECT_IMAGES_AiQueue");
         });
 
         modelBuilder.Entity<AppUser>(e =>

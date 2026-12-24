@@ -1,5 +1,5 @@
 // API 回傳 UTC，畫面顯示台灣時間
-import type { AiAssessmentStatus, DefectType, ReviewStatus } from './api'
+import type { AiAssessmentStatus, BatchSource, DefectType, ReviewStatus } from './api'
 
 const TAIPEI = 'Asia/Taipei'
 
@@ -45,10 +45,22 @@ export const AI_VERDICT_LABELS: Record<'ConfirmedDefect' | 'FalseCall', string> 
 
 export const AI_STATUS_LABELS: Record<AiAssessmentStatus, string> = {
   NotConfigured: '沒有設定視覺模型，沒有 AI 建議',
-  Pending: 'AI 初判處理中',
+  Queued: 'AI 初判排隊中',
+  Processing: 'AI 初判處理中',
   Succeeded: '已有 AI 建議',
   Failed: 'AI 初判失敗',
 }
+
+export const BATCH_SOURCE_LABELS: Record<BatchSource, string> = {
+  Upload: '網頁上傳',
+  Inbox: '自動匯入',
+}
+
+// 機台自動匯入的影像，上傳者是系統帳號 auto-import，不是真的人
+const AUTO_IMPORT_UPLOADER = 'auto-import'
+
+export const uploaderLabel = ({ uploadedBy, uploadedByName }: { uploadedBy: string; uploadedByName: string | null }): string =>
+  uploadedBy === AUTO_IMPORT_UPLOADER ? '機台自動匯入' : (uploadedByName ?? uploadedBy)
 
 export const DEFECT_LABELS: Record<DefectType, string> = {
   Scratch: '刮傷',

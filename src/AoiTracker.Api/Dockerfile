@@ -12,9 +12,9 @@ RUN dotnet publish src/AoiTracker.Api/AoiTracker.Api.csproj -c Release -o /app -
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app
 COPY --from=build /app .
-# 先建好影像資料夾並交給執行身分：空的 named volume 第一次掛上時會沿用這個擁有者，
+# 先建好影像與收件夾的資料夾並交給執行身分：空的 named volume 第一次掛上時會沿用這個擁有者，
 # 不然 volume 根目錄是 root 的，非 root 的 API 寫不進去
-RUN mkdir -p /data/images && chown $APP_UID /data/images
+RUN mkdir -p /data/images /data/inbox && chown $APP_UID /data/images /data/inbox
 USER $APP_UID
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "AoiTracker.Api.dll"]

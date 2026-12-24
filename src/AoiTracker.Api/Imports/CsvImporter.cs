@@ -7,12 +7,32 @@ namespace AoiTracker.Api.Imports;
 
 public sealed record ImportResult(int BatchId, string FileName, int TotalRows, int Accepted, int Duplicates, IReadOnlyList<RowError> Errors);
 
+/// <summary>這次匯入從哪裡來。自動匯入要帶檔案內容的雜湊，重啟後才認得出「已經匯入過」。</summary>
+public sealed record ImportOrigin
+{
+    public BatchSource Source { get; }
+    public string? FileSha256 { get; }
+
+    private ImportOrigin(BatchSource source, string? fileSha256)
+    {
+        Source = source;
+        FileSha256 = fileSha256;
+    }
+
+    public static ImportOrigin Upload { get; } = new(source: BatchSource.Upload, fileSha256: null);
+
+    public static ImportOrigin Inbox(string fileSha256) =>
+        string.IsNullOrWhiteSpace(fileSha256)
+            ? throw new ArgumentException("自動匯入必須帶檔案雜湊", nameof(fileSha256))
+            : new(source: BatchSource.Inbox, fileSha256: fileSha256);
+}
+
 /// <summary>要寫入的列在檢查之後、寫入之前被別的匯入搶先寫進去了。</summary>
 public sealed class ImportConflictException() : Exception("這批資料剛被其他人匯入，請重新上傳，已存在的列會自動略過");
 
 public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
 {
-    public async Task<ImportResult> ImportAsync(string fileName, string content, CancellationToken ct)
+    public async Task<ImportResult> ImportAsync(string fileName, string content, ImportOrigin origin, CancellationToken ct)
     {
         var machineIds = await db.Machines.ToDictionaryAsync(m => m.Code, m => m.Id, ct);
         var outcome = InspectionCsv.Parse(content, machineIds.Keys.ToHashSet());
@@ -38,6 +58,8 @@ public sealed class CsvImporter(AoiDbContext db, TimeProvider clock)
             ImportedAtUtc = clock.GetUtcNow().UtcDateTime,
             TotalRows = outcome.TotalRows,
             AcceptedRows = newRows.Count,
+            Source = origin.Source,
+            SourceFileSha256 = origin.FileSha256,
         };
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);

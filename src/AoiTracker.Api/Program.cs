@@ -1,7 +1,9 @@
 using System.Text.Json.Serialization;
 using AoiTracker.Api.Auth;
+using AoiTracker.Api.Background;
 using AoiTracker.Api.Images;
 using AoiTracker.Api.Imports;
+using AoiTracker.Api.Inbox;
 using AoiTracker.Domain;
 using AoiTracker.Domain.Images;
 using AoiTracker.Infrastructure;
@@ -37,6 +39,18 @@ builder.Services.AddOptions<GeminiOptions>()
     .ValidateOnStart();
 builder.Services.AddHttpClient<GeminiImageAssessor>(client => client.Timeout = GeminiImageAssessor.Timeout);
 builder.Services.AddScoped<DefectImageService>();
+// AI 初判在背景做：上傳只把影像排進佇列（資料庫裡的狀態），worker 一張一張送模型
+builder.Services.AddSingleton<AiQueueSignal>();
+builder.Services.AddScoped<AiAssessmentQueue>();
+builder.Services.AddHostedService<AiAssessmentWorker>();
+
+// 機台自動匯入：Inbox:Path 沒設定就不啟用
+builder.Services.AddOptions<InboxOptions>()
+    .Bind(builder.Configuration.GetSection(InboxOptions.Section))
+    .Validate(o => o.PollInterval > TimeSpan.Zero && o.StableFor >= TimeSpan.Zero && o.ImageWaitFor >= TimeSpan.Zero, "Inbox 的時間設定必須是正數")
+    .ValidateOnStart();
+builder.Services.AddScoped<InboxProcessor>();
+builder.Services.AddHostedService<InboxWorker>();
 
 var signingKey = TokenIssuer.CreateKey(builder.Configuration["Auth:SigningKey"]);
 builder.Services.AddSingleton(signingKey);
@@ -79,7 +93,7 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
 var app = builder.Build();
 
 // DomainException 是使用者輸入違反規則，回 400；同一片被別人搶先複判、同一批資料被別人搶先匯入、
-// 同一張影像正在初判中回 409；影像有紀錄但檔案不見了回 404；其他回 500
+// 同一張影像還在排隊或正在初判回 409；影像有紀錄但檔案不見了回 404；其他回 500
 app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 {
     var error = context.Features.Get<IExceptionHandlerFeature>()?.Error;

@@ -162,6 +162,9 @@ namespace AoiTracker.Migrations.Oracle
                     b.HasIndex("StorageKey")
                         .IsUnique();
 
+                    b.HasIndex("AiStatus", "AiRequestedAtUtc")
+                        .HasDatabaseName("IX_DEFECT_IMAGES_AiQueue");
+
                     b.HasIndex("ResultId", "Sha256")
                         .IsUnique();
 
@@ -187,10 +190,23 @@ namespace AoiTracker.Migrations.Oracle
                     b.Property<DateTime>("ImportedAtUtc")
                         .HasColumnType("TIMESTAMP(7)");
 
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("NVARCHAR2(10)");
+
+                    b.Property<string>("SourceFileSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("NVARCHAR2(64)");
+
                     b.Property<int>("TotalRows")
                         .HasColumnType("NUMBER(10)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("SourceFileSha256")
+                        .IsUnique()
+                        .HasFilter("\"SourceFileSha256\" IS NOT NULL");
 
                     b.ToTable("INSPECTION_BATCHES", (string)null);
                 });

@@ -18,9 +18,10 @@
 |---|---|
 | CSV 匯入（含驗證與錯誤回報） | 登入與權限（MVP 之後已加：示範帳號、檢視者與品管兩種角色） |
 | 不良品查詢、篩選、分頁 | 即時串接真實機台 |
-| 人工複判（真不良／誤判） | 圖片儲存與瑕疵影像檢視（MVP 之後已加：上傳、檢視、Gemini 初判建議） |
+| 人工複判（真不良／誤判） | 圖片儲存與瑕疵影像檢視（MVP 之後已加：上傳、檢視、Gemini 初判建議，初判在背景佇列執行） |
 | 良率報表＋匯出 Excel | 多語系 |
 | 對外 REST API＋Swagger | 部署到雲端（先跑在本機 Docker） |
+| | 即時串接真實機台（MVP 之後已加：機台把檔案丟進共用資料夾，背景服務自動匯入） |
 
 ## 3. 資料模型
 
@@ -39,6 +40,8 @@
 | ImportedAt | DateTime | 匯入時間 |
 | TotalRows | int | 檔案總列數 |
 | AcceptedRows | int | 成功匯入列數 |
+| Source | enum | `Upload`（網頁上傳）／`Inbox`（收件夾自動匯入） |
+| SourceFileSha256 | string(64)? | 自動匯入的檔案內容雜湊，唯一；手動上傳是 null。重啟後認出「已經匯入過」的檔案 |
 
 ### InspectionResult（一片面板的一次檢測）
 | 欄位 | 型別 | 說明 |
@@ -67,10 +70,10 @@
 | SizeBytes | long | 上限 5 MB |
 | Sha256 | string(64) | 內容雜湊；`(ResultId, Sha256)` 唯一，擋重複上傳 |
 | UploadedBy／UploadedAt | string／DateTime | 上傳者帳號與時間（UTC） |
-| AiStatus | enum | `NotConfigured`／`Pending`／`Succeeded`／`Failed` |
+| AiStatus | enum | `NotConfigured`／`Queued`（排隊中）／`Processing`（處理中）／`Succeeded`／`Failed`；佇列就是這一欄 |
 | AiVerdict、AiDefectType、AiConfidence、AiReason | | AI 建議：真不良或誤判、疑似缺陷類型、信心（0～1）、理由；只是建議，不改 ReviewStatus |
 | AiModel、AiError、AiAssessedAt | | 用的模型、失敗原因（概括，細節在 log）、初判完成時間 |
-| AiRequestedAt | DateTime? | 這一次初判開始的時間；與 AiStatus 一起當併發權杖，處理中超過 60 秒可重試 |
+| AiRequestedAt | DateTime? | 排隊中是進佇列的時間、處理中是 worker 取走的時間；與 AiStatus 一起當併發權杖，處理中超過 60 秒 worker 自動接手、人也可以重試 |
 
 影像檔本身放在檔案儲存（Docker volume），不進資料庫。
 
@@ -108,14 +111,16 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 | F6 | 缺陷分佈 | `GET /api/reports/defects?from&to&machine` |
 | F7 | 匯出 Excel | `GET /api/reports/yield.xlsx?from&to` → 三個工作表：良率-依日、良率-依機台、缺陷分佈 |
 | F8 | 機台清單 | `GET /api/machines` |
-| F9 | 瑕疵影像 | `POST/GET /api/results/{id}/images`、`GET /api/images/{id}/content`、`POST /api/images/{id}/assessment`（重新初判）；限 NG 面板，PNG／JPEG，上限 5 MB、單邊 10,000 像素、總像素 5,000 萬；上傳限品管人員；別人正在初判時重新初判回 409 |
+| F9 | 瑕疵影像 | `POST/GET /api/results/{id}/images`、`GET /api/images/{id}/content`、`POST /api/images/{id}/assessment`（重新排進佇列，202）；限 NG 面板，PNG／JPEG，上限 5 MB、單邊 10,000 像素、總像素 5,000 萬；上傳限品管人員；上傳存好就回應，AI 初判由背景 worker 處理；還在排隊或別人正在初判時重新初判回 409 |
 | F10 | AI 一致率 | `GET /api/reports/ai-agreement?from&to` |
+
+| F11 | 機台自動匯入 | 沒有 API：`Inbox:Path` 指定的資料夾裡，寫完的 `*.csv` 走 F1 同一套匯入，`{面板序號}[_任意].png／.jpg` 接到該序號最近一次判 NG 的面板並排進 AI 初判；處理完搬到 `processed/`（整份用不了的到 `failed/`），旁邊寫 `*.report.txt`；匯入紀錄的 Source 是 `Inbox` |
 
 所有 API 由 Swagger（OpenAPI）文件呈現。錯誤統一回傳 RFC 7807 Problem Details。
 
 ### 前端（Vue 3）畫面
-1. **匯入頁**：拖放 CSV → 顯示匯入結果與錯誤列。
-2. **不良品清單**：篩選列＋表格＋分頁；點一筆可複判。複判視窗可上傳、檢視瑕疵影像，並在按鈕旁顯示 AI 初判建議。
+1. **匯入頁**：拖放 CSV → 顯示匯入結果與錯誤列；匯入紀錄標明來源（網頁上傳／自動匯入）。
+2. **不良品清單**：篩選列＋表格＋分頁；點一筆可複判。複判視窗可上傳、檢視瑕疵影像，顯示 AI 初判的狀態（排隊中、處理中、成功、失敗，有未完成的每 3 秒重抓），並在按鈕旁顯示 AI 初判建議。
 3. **報表頁**：日期區間、良率折線圖、缺陷分佈長條圖、AI 建議與人工複判一致率、匯出 Excel 按鈕。
 
 ## 6. 技術與架構

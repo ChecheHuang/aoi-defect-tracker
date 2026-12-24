@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ApiError, getBatches, importCsv, type Batch, type ImportResult } from '../api'
-import { formatTaipei } from '../format'
+import { BATCH_SOURCE_LABELS, formatTaipei } from '../format'
 
 const result = ref<ImportResult | null>(null)
 const batches = ref<Batch[]>([])
@@ -55,6 +55,7 @@ onMounted(loadBatches)
       <input type="file" accept=".csv" hidden :disabled="isUploading" @change="onPick" />
       <strong>{{ isUploading ? '匯入中…' : '拖放 CSV 到這裡，或點擊選擇檔案' }}</strong>
       <small>欄位：machine_code, panel_serial, inspected_at, verdict, defect_type（時間為台灣時間）</small>
+      <small>機台也可以把檔案丟進共用資料夾，由系統自動匯入（匯入紀錄的來源會標「自動匯入」）</small>
     </label>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -77,13 +78,13 @@ onMounted(loadBatches)
 
     <h3>匯入紀錄</h3>
     <table>
-      <thead><tr><th>#</th><th>檔名</th><th>匯入時間</th><th>總列數</th><th>成功</th></tr></thead>
+      <thead><tr><th>#</th><th>檔名</th><th>來源</th><th>匯入時間</th><th>總列數</th><th>成功</th></tr></thead>
       <tbody>
         <tr v-for="b in batches" :key="b.id">
-          <td>{{ b.id }}</td><td>{{ b.fileName }}</td><td>{{ formatTaipei(b.importedAtUtc) }}</td>
+          <td>{{ b.id }}</td><td>{{ b.fileName }}</td><td>{{ BATCH_SOURCE_LABELS[b.source] }}</td><td>{{ formatTaipei(b.importedAtUtc) }}</td>
           <td>{{ b.totalRows }}</td><td>{{ b.acceptedRows }}</td>
         </tr>
-        <tr v-if="!batches.length"><td colspan="5" class="muted">尚無匯入紀錄</td></tr>
+        <tr v-if="!batches.length"><td colspan="6" class="muted">尚無匯入紀錄</td></tr>
       </tbody>
     </table>
   </section>

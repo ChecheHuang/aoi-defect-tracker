@@ -119,11 +119,11 @@ public class DefectImageTests
     }
 
     [Fact]
-    public void 建立時帶入驗證過的中繼資料_AI初判是處理中_開始時間是上傳時間()
+    public void 建立時帶入驗證過的中繼資料_AI初判排進佇列_排隊時間是上傳時間()
     {
         var image = NewImage();
 
-        Assert.Equal((42L, "image/png", "qa", AiAssessmentStatus.Pending), (image.ResultId, image.ContentType, image.UploadedBy, image.AiStatus));
+        Assert.Equal((42L, "image/png", "qa", AiAssessmentStatus.Queued), (image.ResultId, image.ContentType, image.UploadedBy, image.AiStatus));
         Assert.Equal(Now, image.AiRequestedAtUtc);
         Assert.Null(image.AiVerdict);
     }
@@ -137,35 +137,73 @@ public class DefectImageTests
     }
 
     [Fact]
+    public void worker取走後才寫得進結果_取走時間記在AiRequestedAtUtc()
+    {
+        var image = NewImage();
+
+        // 還在排隊：不能直接寫結果，一定要先被 worker 取走
+        Assert.Throws<InvalidOperationException>(() => image.RecordSuggestion(suggestion: Suggestion(), model: "m", assessedAtUtc: Now));
+
+        image.BeginProcessing(Now.AddSeconds(3));
+        Assert.Equal((AiAssessmentStatus.Processing, Now.AddSeconds(3)), (image.AiStatus, image.AiRequestedAtUtc));
+        // 已經有 worker 在處理、還沒逾時：別的 worker 搶不走
+        Assert.Throws<AssessmentInProgressException>(() => image.BeginProcessing(Now.AddSeconds(4)));
+    }
+
+    [Fact]
     public void 拿到建議後就固定下來_不能重新初判也不能再寫結果()
     {
         var image = NewImage();
+        image.BeginProcessing(Now);
 
         image.RecordSuggestion(suggestion: Suggestion(), model: "gemini-test", assessedAtUtc: Now);
 
         Assert.Equal((AiAssessmentStatus.Succeeded, ReviewStatus.ConfirmedDefect, DefectType.Scratch, 0.8), (image.AiStatus, image.AiVerdict, image.AiDefectType, image.AiConfidence));
         Assert.Throws<DomainException>(() => image.BeginReassessment(Now.AddHours(1)));
+        Assert.Throws<AssessmentInProgressException>(() => image.BeginProcessing(Now.AddHours(1)));
         Assert.Throws<InvalidOperationException>(() => image.RecordFailure(error: "x", assessedAtUtc: Now));
     }
 
     [Fact]
-    public void 處理中還沒逾時_不能再開始一次_逾時後可以接手()
+    public void 排隊中不能重新初判_worker會處理它()
     {
         var image = NewImage();
+
+        Assert.Throws<AssessmentInProgressException>(() => image.BeginReassessment(Now.AddHours(1)));
+    }
+
+    [Fact]
+    public void 處理中還沒逾時_不能重新初判_逾時後重新排隊()
+    {
+        var image = NewImage();
+        image.BeginProcessing(Now);
 
         Assert.Throws<AssessmentInProgressException>(() => image.BeginReassessment(Now + DefectImage.StaleAfter - TimeSpan.FromSeconds(1)));
 
         var takeOver = Now + DefectImage.StaleAfter + TimeSpan.FromSeconds(1);
         image.BeginReassessment(takeOver);
-        Assert.Equal((AiAssessmentStatus.Pending, takeOver), (image.AiStatus, image.AiRequestedAtUtc));
+        Assert.Equal((AiAssessmentStatus.Queued, takeOver), (image.AiStatus, image.AiRequestedAtUtc));
+    }
+
+    [Fact]
+    public void 處理中卡太久_另一個worker可以直接接手()
+    {
+        var image = NewImage();
+        image.BeginProcessing(Now);
+
+        var takeOver = Now + DefectImage.StaleAfter;
+        image.BeginProcessing(takeOver);
+
+        Assert.Equal((AiAssessmentStatus.Processing, takeOver), (image.AiStatus, image.AiRequestedAtUtc));
     }
 
     [Theory]
     [InlineData(AiAssessmentStatus.Failed, 0, true)]
     [InlineData(AiAssessmentStatus.NotConfigured, 0, true)]
     [InlineData(AiAssessmentStatus.Succeeded, 3600, false)]
-    [InlineData(AiAssessmentStatus.Pending, 59, false)]
-    [InlineData(AiAssessmentStatus.Pending, 60, true)]
+    [InlineData(AiAssessmentStatus.Queued, 3600, false)]
+    [InlineData(AiAssessmentStatus.Processing, 59, false)]
+    [InlineData(AiAssessmentStatus.Processing, 60, true)]
     public void 能不能重新初判_看狀態與處理中多久(AiAssessmentStatus status, int secondsSinceRequested, bool expected)
     {
         var result = DefectImage.CanReassessAt(status: status, requestedAtUtc: Now, nowUtc: Now.AddSeconds(secondsSinceRequested));
@@ -173,20 +211,49 @@ public class DefectImageTests
         Assert.Equal(expected, result);
     }
 
+    [Theory]
+    [InlineData(AiAssessmentStatus.Queued, 0, true)]
+    [InlineData(AiAssessmentStatus.Processing, 59, false)]
+    [InlineData(AiAssessmentStatus.Processing, 60, true)]
+    [InlineData(AiAssessmentStatus.Failed, 3600, false)]
+    [InlineData(AiAssessmentStatus.NotConfigured, 3600, false)]
+    [InlineData(AiAssessmentStatus.Succeeded, 3600, false)]
+    public void worker能不能取走_排隊中或處理中卡太久(AiAssessmentStatus status, int secondsSinceRequested, bool expected)
+    {
+        var result = DefectImage.CanStartProcessingAt(status: status, requestedAtUtc: Now, nowUtc: Now.AddSeconds(secondsSinceRequested));
+
+        Assert.Equal(expected, result);
+    }
+
     [Fact]
-    public void 失敗後可以馬上重新初判_錯誤訊息過長時截斷()
+    public void 沒設定模型_排隊中直接記成沒設定_之後可以重新排隊()
     {
         var image = NewImage();
+
+        image.RecordNotConfigured();
+        Assert.Equal(AiAssessmentStatus.NotConfigured, image.AiStatus);
+        Assert.Throws<InvalidOperationException>(() => image.RecordNotConfigured());
+
+        image.BeginReassessment(Now.AddSeconds(1));
+        Assert.Equal(AiAssessmentStatus.Queued, image.AiStatus);
+    }
+
+    [Fact]
+    public void 失敗後可以馬上重新排隊_錯誤訊息過長時截斷()
+    {
+        var image = NewImage();
+        image.BeginProcessing(Now);
 
         image.RecordFailure(error: new string('錯', 600), assessedAtUtc: Now);
         Assert.Equal(AiAssessmentStatus.Failed, image.AiStatus);
         Assert.Equal(DefectImage.MaxErrorLength, image.AiError!.Length);
-        // 不在處理中時，結果不能直接寫進去：一定要先開始一次
+        // 不在處理中時，結果不能直接寫進去：一定要先排隊、被 worker 取走
         Assert.Throws<InvalidOperationException>(() => image.RecordSuggestion(suggestion: Suggestion(), model: "m", assessedAtUtc: Now));
 
         image.BeginReassessment(Now.AddSeconds(1));
-        image.RecordSuggestion(suggestion: Suggestion(), model: "gemini-test", assessedAtUtc: Now.AddSeconds(2));
-        Assert.Equal(AiAssessmentStatus.Succeeded, image.AiStatus);
         Assert.Null(image.AiError);
+        image.BeginProcessing(Now.AddSeconds(2));
+        image.RecordSuggestion(suggestion: Suggestion(), model: "gemini-test", assessedAtUtc: Now.AddSeconds(3));
+        Assert.Equal(AiAssessmentStatus.Succeeded, image.AiStatus);
     }
 }

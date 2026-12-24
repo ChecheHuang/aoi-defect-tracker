@@ -29,7 +29,10 @@ public class DefectImagesController(
         long Id, long ResultId, string ContentType, long SizeBytes, string Sha256,
         string UploadedBy, string? UploadedByName, DateTime UploadedAtUtc, AiSuggestionDto Ai);
 
-    /// <summary>替一片 NG 面板上傳瑕疵影像（PNG 或 JPEG，上限 5 MB），上傳後請視覺模型初判。AI 只給建議，不會改複判結果。</summary>
+    /// <summary>
+    /// 替一片 NG 面板上傳瑕疵影像（PNG 或 JPEG，上限 5 MB）。存好就回應，AI 初判排進背景佇列（狀態「排隊中」），
+    /// 之後重抓清單看結果。AI 只給建議，不會改複判結果。
+    /// </summary>
     [HttpPost("api/results/{id:long}/images")]
     [Authorize(Roles = nameof(UserRole.Qa))]
     [RequestSizeLimit(ImageFile.MaxBytes + MultipartOverheadBytes)]
@@ -96,12 +99,12 @@ public class DefectImagesController(
     }
 
     /// <summary>
-    /// 重新請視覺模型初判（上次失敗、當時沒設定金鑰、或處理中超過一分鐘）。
-    /// 已經有建議的回 400；別人正在初判的回 409；影像檔不見了回 404。
+    /// 重新排進 AI 初判的佇列（上次失敗、當時沒設定金鑰、或處理中超過一分鐘），回 202 與目前狀態，結果由背景 worker 寫回。
+    /// 已經有建議的回 400；還在排隊或別人正在初判的回 409；影像檔不見了回 404。
     /// </summary>
     [HttpPost("api/images/{id:long}/assessment")]
     [Authorize(Roles = nameof(UserRole.Qa))]
-    [ProducesResponseType<DefectImageDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<DefectImageDto>(StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
@@ -111,7 +114,7 @@ public class DefectImagesController(
         if (image is null) return NotFound();
 
         await images.ReassessAsync(image, ct);
-        return await Project(db.DefectImages.Where(i => i.Id == id)).SingleAsync(ct);
+        return Accepted(await Project(db.DefectImages.Where(i => i.Id == id)).SingleAsync(ct));
     }
 
     // 最外層的投影裡可以呼叫 C# 方法（EF Core 在用戶端算），CanReassess 就用 Domain 的同一條規則

@@ -4,8 +4,10 @@ public enum AiAssessmentStatus
 {
     /// <summary>沒有設定視覺模型的金鑰：影像照樣能存、能看，只是沒有建議。</summary>
     NotConfigured,
-    /// <summary>已送出、還沒拿到結果；超過 <see cref="DefectImage.StaleAfter"/> 還沒結果，視為處理到一半中斷，可以重試。</summary>
-    Pending,
+    /// <summary>排隊中：等背景 worker 取走。狀態存在資料庫，程序重啟後 worker 會接著處理。</summary>
+    Queued,
+    /// <summary>worker 已取走、正在等模型；超過 <see cref="DefectImage.StaleAfter"/> 還沒結果，視為處理到一半中斷，可以接手。</summary>
+    Processing,
     Succeeded,
     Failed,
 }
@@ -36,20 +38,24 @@ public class DefectImage
     public string? AiError { get; private set; }
     public DateTime? AiAssessedAtUtc { get; private set; }
     /// <summary>
-    /// 這一次初判開始的時間。跟 AiStatus 一起當併發權杖：開始初判與寫回結果都帶著它當條件，
-    /// 兩個人同時按「重新初判」只有一個搶得到；搶輸的、或已經被別人接手的那次，結果寫不回去，不會互蓋。
+    /// 這一次初判的時間點：排隊中是進佇列的時間，處理中是 worker 取走的時間。跟 AiStatus 一起當併發權杖：
+    /// 取走、重新排隊與寫回結果都帶著它當條件，兩個 worker（或 worker 與按「重新初判」的人）同時動手只有一個搶得到；
+    /// 搶輸的、或已經被別人接手的那次，結果寫不回去，不會互蓋。
     /// </summary>
     public DateTime? AiRequestedAtUtc { get; private set; }
 
     public const int MaxErrorLength = 500;
 
     /// <summary>
-    /// 處理中超過這麼久還沒結果，就當成中斷（例如程序在等模型時重啟），允許重新初判。
+    /// 處理中超過這麼久還沒結果，就當成中斷（例如程序在等模型時重啟），worker 會自動接手，人也可以按重新初判。
     /// 是視覺模型逾時（30 秒）的兩倍：正常的呼叫一定在這之前結束。
     /// </summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(60);
 
-    /// <summary>只有 AOI 判 NG 的面板才需要瑕疵影像。</summary>
+    /// <summary>
+    /// 只有 AOI 判 NG 的面板才需要瑕疵影像。建立時就排進 AI 初判的佇列；沒設定模型的話，
+    /// 呼叫端接著呼叫 <see cref="RecordNotConfigured"/>。
+    /// </summary>
     public static DefectImage Create(InspectionResult result, ImageFile file, string storageKey, string uploadedBy, DateTime uploadedAtUtc)
     {
         if (result.AoiVerdict != AoiVerdict.Ng)
@@ -66,8 +72,7 @@ public class DefectImage
             Sha256 = file.Sha256,
             UploadedBy = uploadedBy.Trim(),
             UploadedAtUtc = uploadedAtUtc,
-            // 建立時就是「上傳的人正在初判」
-            AiStatus = AiAssessmentStatus.Pending,
+            AiStatus = AiAssessmentStatus.Queued,
             AiRequestedAtUtc = uploadedAtUtc,
         };
     }
@@ -80,11 +85,11 @@ public class DefectImage
         $"{uploadedAtUtc:yyyy}/{uploadedAtUtc:MM}/{id:N}{extension}";
 
     /// <summary>
-    /// 開始重新初判：上次失敗、當時沒設定金鑰、或處理中卡太久才可以。
+    /// 重新排進佇列：上次失敗、當時沒設定金鑰、或處理中卡太久才可以。
     /// 已經拿到建議的不再重跑：同一張圖的建議固定下來，之後統計一致率才有意義。
     /// </summary>
     /// <exception cref="DomainException">已經有建議。</exception>
-    /// <exception cref="AssessmentInProgressException">別人正在初判（還沒逾時）。</exception>
+    /// <exception cref="AssessmentInProgressException">還在排隊，或 worker 正在初判（還沒逾時）。</exception>
     public void BeginReassessment(DateTime nowUtc)
     {
         if (AiStatus == AiAssessmentStatus.Succeeded)
@@ -92,14 +97,25 @@ public class DefectImage
         if (!CanReassessAt(status: AiStatus, requestedAtUtc: AiRequestedAtUtc, nowUtc: nowUtc))
             throw new AssessmentInProgressException();
 
-        AiStatus = AiAssessmentStatus.Pending;
+        AiStatus = AiAssessmentStatus.Queued;
         AiRequestedAtUtc = nowUtc;
         AiError = null;
     }
 
+    /// <summary>worker 取走這張影像開始初判：排隊中的，或處理中卡太久（上一個 worker 中斷）的。</summary>
+    /// <exception cref="AssessmentInProgressException">已經有別的 worker 在處理，或不在佇列裡。</exception>
+    public void BeginProcessing(DateTime nowUtc)
+    {
+        if (!CanStartProcessingAt(status: AiStatus, requestedAtUtc: AiRequestedAtUtc, nowUtc: nowUtc))
+            throw new AssessmentInProgressException();
+
+        AiStatus = AiAssessmentStatus.Processing;
+        AiRequestedAtUtc = nowUtc;
+    }
+
     public void RecordSuggestion(AiSuggestion suggestion, string model, DateTime assessedAtUtc)
     {
-        EnsurePending();
+        EnsureProcessing();
         AiStatus = AiAssessmentStatus.Succeeded;
         AiVerdict = suggestion.Verdict;
         AiDefectType = suggestion.DefectType;
@@ -112,37 +128,49 @@ public class DefectImage
 
     public void RecordFailure(string error, DateTime assessedAtUtc)
     {
-        EnsurePending();
+        EnsureProcessing();
         AiStatus = AiAssessmentStatus.Failed;
         AiError = error.Length > MaxErrorLength ? error[..MaxErrorLength] : error;
         AiAssessedAtUtc = assessedAtUtc;
     }
 
+    /// <summary>沒有設定模型：排隊中（剛上傳、剛重新排隊）或 worker 取走後才發現都可以記。</summary>
     public void RecordNotConfigured()
     {
-        EnsurePending();
+        if (AiStatus is not (AiAssessmentStatus.Queued or AiAssessmentStatus.Processing))
+            throw new InvalidOperationException($"影像 {Id} 不在初判佇列中（目前是 {AiStatus}），不能記成沒有設定");
         AiStatus = AiAssessmentStatus.NotConfigured;
         AiError = null;
     }
 
     /// <summary>
-    /// 現在能不能重新初判：失敗、沒設定金鑰，或處理中已經超過 <see cref="StaleAfter"/>。
+    /// 現在能不能重新初判：失敗、沒設定金鑰，或處理中已經超過 <see cref="StaleAfter"/>。排隊中的不行：worker 會處理它。
     /// 畫面上的「重新初判」按鈕也用這個判斷（由後端算好傳過去），用的是伺服器的時鐘，不受瀏覽器時間影響。
     /// </summary>
     public static bool CanReassessAt(AiAssessmentStatus status, DateTime? requestedAtUtc, DateTime nowUtc) => status switch
     {
         AiAssessmentStatus.Failed or AiAssessmentStatus.NotConfigured => true,
-        AiAssessmentStatus.Pending => requestedAtUtc is null || requestedAtUtc <= nowUtc - StaleAfter,
+        AiAssessmentStatus.Processing => IsStale(requestedAtUtc: requestedAtUtc, nowUtc: nowUtc),
         _ => false,
     };
 
-    // 結果只能寫回「正在進行的那一次」；不是的話是呼叫順序寫錯，不是使用者的錯
-    private void EnsurePending()
+    /// <summary>worker 能不能取走：排隊中，或處理中已經超過 <see cref="StaleAfter"/>（上一個 worker 中斷，例如程序重啟）。</summary>
+    public static bool CanStartProcessingAt(AiAssessmentStatus status, DateTime? requestedAtUtc, DateTime nowUtc) => status switch
     {
-        if (AiStatus != AiAssessmentStatus.Pending)
+        AiAssessmentStatus.Queued => true,
+        AiAssessmentStatus.Processing => IsStale(requestedAtUtc: requestedAtUtc, nowUtc: nowUtc),
+        _ => false,
+    };
+
+    private static bool IsStale(DateTime? requestedAtUtc, DateTime nowUtc) => requestedAtUtc is null || requestedAtUtc <= nowUtc - StaleAfter;
+
+    // 結果只能寫回「正在進行的那一次」；不是的話是呼叫順序寫錯，不是使用者的錯
+    private void EnsureProcessing()
+    {
+        if (AiStatus != AiAssessmentStatus.Processing)
             throw new InvalidOperationException($"影像 {Id} 不在初判中（目前是 {AiStatus}），不能寫入結果");
     }
 }
 
 /// <summary>同一張影像正在初判中，不能同時再開始一次。</summary>
-public sealed class AssessmentInProgressException() : Exception("這張影像正在初判中，請稍後再試");
+public sealed class AssessmentInProgressException() : Exception("這張影像正在排隊或初判中，請稍後再試");

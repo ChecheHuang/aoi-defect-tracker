@@ -29,8 +29,11 @@ services:
       Images__RootPath: /data/images
       # 沒設定也能啟動，只是影像沒有 AI 初判建議
       Gemini__ApiKey: ${GEMINI_API_KEY:-}
+      # 機台自動匯入的收件夾：CSV 與瑕疵影像丟進來就會被匯入，處理完搬到 processed／failed
+      Inbox__Path: /data/inbox
     volumes:
       - image-data:/data/images
+      - inbox-data:/data/inbox
     ports:
       - "5080:8080"
     healthcheck:
@@ -55,3 +58,4 @@ services:
 volumes:
   mssql-data:
   image-data:
+  inbox-data:

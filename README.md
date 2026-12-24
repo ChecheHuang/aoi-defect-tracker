@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/ChecheHuang/aoi-defect-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/ChecheHuang/aoi-defect-tracker/actions/workflows/ci.yml)
 
-光電產線的 AOI 機台每檢測完一批面板會吐出一份 CSV。這個系統把 CSV 匯入資料庫，讓品保人員複判機台判成 NG 的面板（真的不良，還是誤判），再算出每天、每台機台的良率，匯出 Excel 給主管。誰在什麼時候把哪一片判成什麼，每一次都留紀錄。MES 或 ERP 可以透過 API 拿同一份資料。
+光電產線的 AOI 機台每檢測完一批面板會吐出一份 CSV。這個系統把 CSV 匯入資料庫（品管人員在網頁上傳，或機台把檔案丟進共用資料夾自動匯入），讓品保人員複判機台判成 NG 的面板（真的不良，還是誤判），再算出每天、每台機台的良率，匯出 Excel 給主管。誰在什麼時候把哪一片判成什麼，每一次都留紀錄。MES 或 ERP 可以透過 API 拿同一份資料。
 
 後端是 C# / ASP.NET Core，資料庫可用設定切換 Oracle 或 SQL Server，前端用 Vue 3，全部用 Docker 容器執行。開發時用 Claude Code 輔助，先寫規格（[docs/spec.md](docs/spec.md)）再實作；設計決定、取捨與已知限制見 [docs/design.md](docs/design.md)。
 
@@ -17,10 +17,19 @@ flowchart LR
     Browser --> Nginx["Nginx（Vue 靜態檔）"]
     Nginx -- "/api" --> API["ASP.NET Core API"]
     MES["MES / ERP"] --> API
+    Machine["AOI 機台"] -- "CSV／瑕疵影像" --> Inbox[("收件夾 volume")]
+    subgraph Host["API 容器"]
+        API
+        InboxWorker["自動匯入（背景服務）"]
+        AiWorker["AI 初判 worker（背景服務）"]
+    end
+    Inbox --> InboxWorker
     API -- "Database:Provider" --> Oracle[(Oracle)]
     API -- "Database:Provider" --> SQLServer[(SQL Server)]
-    API -- "瑕疵影像檔" --> Volume[("Docker volume")]
-    API -- "影像初判（選用）" --> Gemini["Gemini API"]
+    InboxWorker --> Oracle
+    AiWorker -- "佇列在資料庫" --> Oracle
+    API -- "瑕疵影像檔" --> Volume[("影像 volume")]
+    AiWorker -- "影像初判（選用）" --> Gemini["Gemini API"]
 ```
 
 專案分層，相依方向由外往內：
@@ -30,12 +39,14 @@ flowchart LR
 | `AoiTracker.Domain` | CSV 驗證、良率計算、複判規則、影像格式驗證、AI 回應解析與一致率；純函式，不碰資料庫 |
 | `AoiTracker.Infrastructure` | EF Core 的 DbContext 與模型設定（與資料庫無關）、影像檔儲存介面與檔案系統實作 |
 | `AoiTracker.Migrations.Oracle`／`.SqlServer` | 各 provider 自己的 migration 與套件 |
-| `AoiTracker.Api` | Controller、CSV 匯入、影像上傳與 Gemini 呼叫、報表、Excel 匯出，依設定選 provider |
+| `AoiTracker.Api` | Controller、CSV 匯入、影像上傳、報表、Excel 匯出，依設定選 provider；背景服務：收件夾自動匯入、AI 初判 worker（呼叫 Gemini） |
 | `web/` | Vue 3 前端與 Nginx 設定 |
 
 ## 功能
 
 匯入 CSV 時每一列分開驗證，有問題的列會跳過並回報第幾行、哪裡錯，其他列照常寫入。同一片面板重複匯入會自動略過。
+
+除了在網頁上傳，機台也可以把 CSV（以及選用的瑕疵影像）丟進共用資料夾（收件夾），API 裡的背景服務每幾秒掃一次，用同一套驗證與去重匯入，處理完搬到 `processed/`（或整份用不了時搬到 `failed/`），旁邊放一份報告（成功幾列、哪幾行錯）。機台寫到一半的檔案不會被讀：先寫成 `.tmp`／`.part` 再改名的檔案，改名後才處理；直接寫正式檔名的，要大小與修改時間連續 3 秒沒變才處理。影像檔名用面板序號（`P20261207-0003.png`，同一片多張可以加 `_2`），會接到那片判 NG 的面板、排進 AI 初判。匯入紀錄會標明來源是「網頁上傳」還是「自動匯入」。
 
 複判成誤判的面板會被算回良品，所以報表裡有兩種良率：機台判定的 AOI 良率，以及扣掉誤判後的實際良率。判錯了可以改判，但要填理由；每一次複判與改判（誰、何時、從什麼改成什麼、備註）都新增一筆歷史，只增不改。
 
@@ -52,7 +63,7 @@ flowchart LR
 
 複判 → 改判要填理由 → 歷史紀錄 → 兩人同時複判同一片，後送出的人收到 409。另一個人的操作在畫面外的另一個視窗。
 
-品管人員可以替 NG 面板上傳瑕疵影像（PNG 或 JPEG，上限 5 MB），上傳後系統請 Gemini 視覺模型給一個初判建議：疑似哪種缺陷、像真不良還是誤判、信心多少、為什麼。**AI 只給建議，不會改複判結果**：複判畫面上把建議放在按鈕旁邊對照，最後按哪個由人決定。建議與人的判定都留著，良率報表會算 AI 建議與人工複判的一致率。沒設定 `GEMINI_API_KEY` 時影像照樣能上傳、檢視，只是沒有建議；模型呼叫失敗會記下原因，可以按「重新初判」。
+品管人員可以替 NG 面板上傳瑕疵影像（PNG 或 JPEG，上限 5 MB），系統請 Gemini 視覺模型給一個初判建議：疑似哪種缺陷、像真不良還是誤判、信心多少、為什麼。上傳存好就回應，初判在背景排隊（排隊中 → 處理中 → 成功／失敗），畫面每 3 秒重抓一次，結果出來就顯示。**AI 只給建議，不會改複判結果**：複判畫面上把建議放在按鈕旁邊對照，最後按哪個由人決定。建議與人的判定都留著，良率報表會算 AI 建議與人工複判的一致率。沒設定 `GEMINI_API_KEY` 時影像照樣能上傳、檢視，只是沒有建議；模型呼叫失敗會記下原因，可以按「重新初判」。
 
 ![AI 初判示範：打開一片 AOI 判成色不均的 NG 面板，上傳瑕疵影像，視覺模型初判後顯示「疑似誤判」、信心與理由，建議放在複判按鈕旁對照，人填備註判誤判；最後在良率報表看到 AI 建議與人工複判的一致率](docs/images/ai-assessment.gif)
 
@@ -76,7 +87,9 @@ Oracle 的 `IN` 最多只能放 1000 個值，所以查重複資料時要分批�
 
 瑕疵影像檔放在 Docker volume，資料庫只存中繼資料（儲存鍵、大小、SHA-256、內容類型、上傳者、時間）。儲存只透過 `IImageStore` 介面，之後換成 S3 或 Azure Blob 只要換實作。格式看檔案開頭的簽章、不看檔名或瀏覽器給的 Content-Type，長寬也從檔頭讀出來檢查上限（擋解壓縮後幾億像素的圖）；檔名由系統產生（年/月/隨機 GUID），完全不用上傳時的檔名，存檔前再檢查路徑一定落在根目錄底下。影像要登入才能看，回應帶 `X-Content-Type-Options: nosniff` 與 `Content-Security-Policy: sandbox`，就算有人塞了偽裝成圖片的網頁也不會被執行。
 
-Gemini 直接用 HTTP 呼叫 REST API，沒有另外裝 SDK，回應指定成 JSON schema，缺陷類型只能是系統既有的五種。模型的回應當成外部輸入處理：Domain 驗證格式，不合格就把這次初判記成失敗，不會讓上傳失敗；畫面只顯示概括的失敗原因，服務端的錯誤原文只寫 log。已經拿到建議的影像不再重跑，同一張圖的建議固定下來，一致率才有意義。「重新初判」先把狀態搶成處理中再呼叫模型（狀態與開始時間是 EF Core 的併發權杖），上傳還在等模型時別人按重試、或兩個人同時按，只有一個搶得到，其他回 409。
+Gemini 直接用 HTTP 呼叫 REST API，沒有另外裝 SDK，回應指定成 JSON schema，缺陷類型只能是系統既有的五種。模型的回應當成外部輸入處理：Domain 驗證格式，不合格就把這次初判記成失敗；畫面只顯示概括的失敗原因，服務端的錯誤原文只寫 log。已經拿到建議的影像不再重跑，同一張圖的建議固定下來，一致率才有意義。
+
+AI 初判是背景佇列，佇列就是影像資料表本身：上傳時狀態記成「排隊中」，背景 worker 一次取一張、先把狀態搶成「處理中」再呼叫模型，結果寫回同一列。狀態與時間是 EF Core 的併發權杖，worker 取走、人按「重新初判」、結果寫回，三種寫入都帶著「讀出來時的狀態」當條件，同時動手只有一個成功。狀態存在資料庫而不是記憶體佇列，程序重啟後排隊中的照樣會被處理；在等模型時重啟、停在處理中的，超過 60 秒（模型逾時的兩倍）worker 會自動接手。上傳不再等模型，模型慢或掛掉都不會拖住請求，也不必擔心 Nginx 的 60 秒逾時。
 
 授權預設全部要登入（fallback policy），要公開的端點才個別標記；新增端點時忘了標，結果是「要登入」而不是「變成公開」。
 
@@ -96,6 +109,16 @@ docker compose up -d --build  # Oracle + API + 前端（Nginx），第一次會�
 # Swagger: http://localhost:5080/swagger
 # 健康檢查: /healthz/live（程序活著）、/healthz/ready（連得上資料庫）
 ```
+
+模擬機台自動匯入：收件夾是 `inbox-data` 這個 volume（容器裡的 `/data/inbox`），用 `docker compose cp` 把範例檔丟進去，幾秒後就會出現在匯入頁的紀錄（來源「自動匯入」）：
+
+```bash
+docker compose cp samples/aoi-20261207.csv api:/data/inbox/
+docker compose cp samples/images/scratch.png api:/data/inbox/P20261207-0012.png   # 影像檔名是面板序號，要是判 NG 的那片
+docker compose exec api ls /data/inbox/processed /data/inbox/failed            # 處理完的檔案與報告（*.report.txt）
+```
+
+機台端要避免被讀到寫一半的檔案，可以先寫 `xxx.csv.tmp` 再改名成 `xxx.csv`。收件夾的路徑用 `Inbox:Path` 設定，沒設定就不啟用自動匯入。
 
 Nginx 提供 Vue build 的靜態檔，並把 `/api` 轉發給 API 容器。要改前端的話可以另外跑開發伺服器（需要 Node.js 和 pnpm）：
 
@@ -165,17 +188,17 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 | POST | `/api/auth/login` | 帳號密碼換 token（8 小時有效） |
 | GET | `/api/auth/me` | 目前登入的人與角色 |
 | POST | `/api/batches` | 上傳 CSV（上限 5 MB）；限品管人員；與別人同時匯入重疊的資料回 409 |
-| GET | `/api/batches` | 匯入紀錄 |
+| GET | `/api/batches` | 匯入紀錄，含來源（`Upload` 網頁上傳／`Inbox` 自動匯入） |
 | GET | `/api/results` | 查詢檢測結果，`from`、`to` 是台灣日期 |
 | PATCH | `/api/results/{id}/review` | 複判或改判（body：`status`、`seenStatus`、`note`）；限品管人員；`seenStatus` 與現況不符回 409 |
 | GET | `/api/results/{id}/reviews` | 這一片的複判歷史，由舊到新 |
 | GET | `/api/reports/yield` | 良率，`groupBy=Day` 或 `Machine` |
 | GET | `/api/reports/defects` | 缺陷分佈 |
 | GET | `/api/reports/yield.xlsx` | 匯出 Excel |
-| POST | `/api/results/{id}/images` | 上傳瑕疵影像（PNG／JPEG，上限 5 MB）並請 AI 初判；限品管人員；只限 NG 面板 |
+| POST | `/api/results/{id}/images` | 上傳瑕疵影像（PNG／JPEG，上限 5 MB），AI 初判排進背景佇列；限品管人員；只限 NG 面板 |
 | GET | `/api/results/{id}/images` | 這一片的瑕疵影像與 AI 初判 |
 | GET | `/api/images/{id}/content` | 影像檔本身 |
-| POST | `/api/images/{id}/assessment` | 重新請 AI 初判（上次失敗、當時沒設定金鑰、或處理中超過一分鐘）；限品管人員；別人正在初判回 409 |
+| POST | `/api/images/{id}/assessment` | 重新排進 AI 初判佇列，回 202（上次失敗、當時沒設定金鑰、或處理中超過一分鐘）；限品管人員；還在排隊或別人正在初判回 409 |
 | GET | `/api/reports/ai-agreement` | AI 建議與人工複判的一致率 |
 | GET | `/api/machines` | 機台清單 |
 | GET | `/healthz/live`、`/healthz/ready` | 健康檢查（ready 會確認資料庫），不用登入 |
@@ -184,4 +207,4 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 
 ## 還沒做
 
-接公司的單一登入（現在是示範帳號）、帳號管理畫面、部署到雲端。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。
+接公司的單一登入（現在是示範帳號）、帳號管理畫面、部署到雲端、多個 API 實例同時跑（目前背景服務假設只有一個實例，取捨見 [design.md〈多個 API 實例〉](docs/design.md#多個-api-實例)）、收件夾改接 SFTP／網路磁碟並用 `SKIP LOCKED` 或訊息佇列分工。另外想做一版 WinForms，模擬舊系統再遷移到 Web 的過程。

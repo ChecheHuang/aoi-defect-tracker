@@ -14,6 +14,12 @@ public class InspectionBatch
     public DateTime ImportedAtUtc { get; set; }
     public int TotalRows { get; set; }
     public int AcceptedRows { get; set; }
+    public BatchSource Source { get; set; }
+    /// <summary>
+    /// 自動匯入的檔案內容雜湊（手動上傳是 null）。唯一：程序在「寫進資料庫」與「把檔案搬走」之間中斷的話，
+    /// 重啟後同一個檔案還在收件夾裡，靠它認出「已經匯入過」，不會再匯入一次。
+    /// </summary>
+    public string? SourceFileSha256 { get; set; }
 }
 
 public class InspectionResult

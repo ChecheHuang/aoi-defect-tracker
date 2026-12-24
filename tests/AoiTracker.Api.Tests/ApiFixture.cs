@@ -1,11 +1,13 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using AoiTracker.Api.Background;
 using AoiTracker.Api.Images;
 using DotNet.Testcontainers.Containers;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Testcontainers.MsSql;
 using Testcontainers.Oracle;
 
@@ -55,6 +57,20 @@ public sealed class ApiFixture : IAsyncLifetime
             services.AddHttpClient<GeminiImageAssessor>().ConfigurePrimaryHttpMessageHandler(() => Gemini)));
         _ = _factory.Server; // 觸發啟動與 migration
     }
+
+    /// <summary>
+    /// 另外建 factory（換時鐘、換設定）時呼叫：拿掉那個 host 自己的背景 worker，
+    /// 全部測試共用同一個資料庫，只讓主 factory 的 worker 處理佇列，才不會兩個 worker 搶同一張、或用錯的設定處理別的測試的影像。
+    /// </summary>
+    public static void RemoveBackgroundWorkers(IServiceCollection services, params Type[] workerTypes)
+    {
+        var types = workerTypes.Length == 0 ? [typeof(AiAssessmentWorker)] : workerTypes;
+        foreach (var descriptor in services.Where(d => d.ServiceType == typeof(IHostedService) && types.Contains(d.ImplementationType)).ToList())
+            services.Remove(descriptor);
+    }
+
+    /// <summary>叫醒主 factory 的 AI 初判 worker（別的 factory 排進佇列的影像，它要等下一輪輪詢才會看到）。</summary>
+    public void WakeAiWorker() => Factory.Services.GetRequiredService<AiQueueSignal>().Notify();
 
     /// <summary>用示範帳號登入，回傳帶著 token 的 client。示範帳號的密碼是 demo-帳號。</summary>
     public async Task<HttpClient> ClientAsAsync(string username, WebApplicationFactory<Program>? factory = null)
