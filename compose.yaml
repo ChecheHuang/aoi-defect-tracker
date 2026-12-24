@@ -6,7 +6,7 @@ services:
       APP_USER: aoi
       APP_USER_PASSWORD: ${APP_USER_PASSWORD:?請在 .env 設定 APP_USER_PASSWORD}
     ports:
-      - "1521:1521"
+      - "127.0.0.1:1521:1521"
     volumes:
       - oracle-data:/opt/oracle/oradata
     healthcheck:
@@ -45,7 +45,7 @@ services:
       - image-data:/data/images
       - inbox-data:/data/inbox
     ports:
-      - "5080:8080"
+      - "127.0.0.1:5080:8080"
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /healthz/live HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
       interval: 10s
