@@ -4,6 +4,7 @@ using AoiTracker.Domain.Auth;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.IdentityModel.Validators;
 
 namespace AoiTracker.Api.Auth;
 
@@ -45,7 +46,7 @@ public sealed class EntraTokenValidator(
             // issuer 與簽章金鑰由 ConfigurationManager 提供：有快取；找不到 kid 時會要求重抓，
             // 但兩次重抓至少隔 RefreshInterval（5 分鐘），亂填 kid 也不會讓每個請求都去抓 JWKS
             ConfigurationManager = metadata.Manager,
-            ValidAudience = entra.ClientId,
+            ValidAudience = entra.Audience,
             IssuerValidatorUsingConfiguration = (issuer, token, _, configuration) =>
                 EntraIssuer.IsTrusted(issuer: issuer, tokenTenantId: TenantOf(token), metadataIssuer: configuration?.Issuer, trustedTenants: trustedTenants)
                     ? issuer
@@ -58,6 +59,9 @@ public sealed class EntraTokenValidator(
             ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
             ValidTypes = ["JWT"],
         };
+        // 簽章金鑰本身也要屬於這個 issuer：Entra 的 JWKS 每把金鑰都帶 issuer，跟 token 的 iss 對不上就不收。
+        // Storm-0558（2023）就是拿一把不該能簽公司帳號 token 的金鑰簽出能被接受的 token，Microsoft 之後建議加這道檢查
+        parameters.EnableAadSigningKeyIssuerValidation();
 
         TokenValidationResult result;
         try

@@ -86,6 +86,8 @@ public sealed class EntraConfigTests
     [InlineData("organizations", EntraOptions.ConsumerTenantId)]
     [InlineData(EntraOptions.ConsumerTenantId, null)]
     [InlineData("consumers", null)]
+    [InlineData("common", null)]
+    [InlineData("COMMON", null)]
     public void 個人帳號的租用戶_不能設定(string tenantId, string? allowed)
     {
         var options = new EntraOptions { ClientId = Guid.NewGuid().ToString(), TenantId = tenantId, AllowedTenantIds = allowed };
@@ -106,5 +108,17 @@ public sealed class EntraConfigTests
         var options = new EntraOptions { ClientId = Guid.NewGuid().ToString(), TenantId = TenantA, ObjectIdRoles = "ming@contoso.com=Qa" };
 
         Assert.Contains(options.Problems(), p => p.Contains("Entra:ObjectIdRoles"));
+    }
+
+    [Theory]
+    [InlineData("0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0")]
+    [InlineData("  0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0 ")]
+    [InlineData("{0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0}")]
+    public void ClientId非標準寫法_正規化成小寫GUID當aud(string clientId)
+    {
+        var options = new EntraOptions { ClientId = clientId, TenantId = TenantA };
+
+        Assert.Empty(options.Problems());
+        Assert.Equal("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", options.Audience);
     }
 }

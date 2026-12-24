@@ -2,6 +2,7 @@
 // 之後呼叫 API 用的是本系統的 token，不是 Entra 的 token。設定（client id、authority）每次從後端讀，不寫死在 build 裡
 import type { IPublicClientApplication } from '@azure/msal-browser'
 import { ApiError, getAuthConfig, getEntraNonce } from './api'
+import { createNonceSupply } from './nonceSupply'
 
 export interface EntraClientConfig { clientId: string; authority: string }
 
@@ -29,25 +30,14 @@ async function msalFor({ clientId, authority }: EntraClientConfig): Promise<IPub
   return instance
 }
 
-// 先拿起來放著的 nonce：失敗的話等按下按鈕 await 它時才把錯誤顯示出來；
-// 先掛一個空的 catch 只是讓瀏覽器不要在沒人按按鈕時報「未處理的 Promise 錯誤」，錯誤本身沒有被吃掉
-function fetchNonce() {
-  const pending = getEntraNonce().then(({ nonce }) => ({ nonce, fetchedAt: Date.now() }))
-  pending.catch(() => undefined)
-  return pending
-}
-
 // 登入頁一打開就先建好 MSAL、先拿一個 nonce：按下按鈕時盡快開視窗，瀏覽器才不會把彈出視窗擋掉
 export async function prepareMicrosoftSignIn(config: EntraClientConfig): Promise<MicrosoftSignIn> {
   const msal = await msalFor(config)
   const { BrowserAuthError, BrowserAuthErrorCodes } = await import('@azure/msal-browser')
-  let next = fetchNonce()
+  const nonces = createNonceSupply({ fetchNonce: async () => (await getEntraNonce()).nonce, maxAgeMs: NONCE_REUSE_LIMIT_MS })
 
   return async () => {
-    const ready = await next
-    const { nonce } = Date.now() - ready.fetchedAt > NONCE_REUSE_LIMIT_MS ? await fetchNonce() : ready
-    // nonce 只能用一次：不管這次成不成功，下次都用新的
-    next = fetchNonce()
+    const nonce = await nonces.take()
     try {
       // nonce 由後端發：Entra 寫進 ID token，後端換 token 時比對並作廢，同一張 ID token 不能重放。
       // 每次都讓使用者選帳號：登出後換別人登入，不會直接沿用上一個 Microsoft 帳號

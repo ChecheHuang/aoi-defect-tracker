@@ -8,8 +8,10 @@ public sealed class EntraOptions
 {
     public const string Section = "Entra";
 
-    // 這兩個值代表多租用戶：OIDC metadata 的 issuer 是帶 {tenantid} 的範本，要用 token 裡的 tid 代進去比對
-    private static readonly string[] MultiTenantAliases = ["organizations", "common"];
+    // 多租用戶只開 organizations（公司與學校帳號）：OIDC metadata 的 issuer 是帶 {tenantid} 的範本，要用 token 裡的 tid 代進去比對。
+    // common 還會收 Microsoft 個人帳號，consumers 只收個人帳號，兩個都不支援
+    private const string MultiTenantAlias = "organizations";
+    private static readonly string[] ConsumerAliases = ["common", "consumers"];
 
     /// <summary>Microsoft 個人帳號（outlook.com、hotmail…）共用的租用戶 ID。任何人都能自己申請，不能列進允許清單。</summary>
     public const string ConsumerTenantId = "9188040d-6c67-4c5b-b112-36a304b66dad";
@@ -33,7 +35,13 @@ public sealed class EntraOptions
 
     public bool IsEnabled => !string.IsNullOrWhiteSpace(ClientId);
 
-    public bool IsMultiTenant => MultiTenantAliases.Contains(TenantId?.Trim(), StringComparer.OrdinalIgnoreCase);
+    public bool IsMultiTenant => string.Equals(TenantId?.Trim(), MultiTenantAlias, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// ID token 的 aud 是小寫、沒有空白的 GUID；設定裡寫成大寫或多了空白，ValidateOnStart 會過（Guid 解析得出來），
+    /// 逐字比對 aud 卻永遠失敗。驗證與 /api/auth/config 都用這個正規化過的值。
+    /// </summary>
+    public string? Audience => Guid.TryParse(ClientId, out var clientId) ? clientId.ToString("D") : null;
 
     /// <summary>給前端 MSAL 用的 authority（不含 /v2.0）。</summary>
     public string Authority => $"{Instance.TrimEnd('/')}/{TenantId?.Trim()}";
@@ -54,11 +62,11 @@ public sealed class EntraOptions
         return new (bool IsBad, string Reason)[]
             {
                 (!Guid.TryParse(ClientId, out _), "Entra:ClientId 必須是 GUID（應用程式註冊的用戶端識別碼）"),
-                (!IsMultiTenant && !Guid.TryParse(TenantId, out _), "Entra:TenantId 必須是租用戶 ID（GUID），多租用戶填 organizations"),
+                (!IsMultiTenant && !Guid.TryParse(TenantId, out _), "Entra:TenantId 必須是租用戶 ID（GUID），多租用戶填 organizations（不支援 common、consumers）"),
                 (IsMultiTenant && (TrustedTenants().Count == 0 || TrustedTenants().Any(t => !Guid.TryParse(t, out _))),
                     "多租用戶時 Entra:AllowedTenantIds 必須列出允許的租用戶 ID（GUID，逗號分隔）：任何人都能免費自建一個租用戶，不限制的話等於誰都能登入，還能替自己指派 App Role"),
-                (TrustedTenants().Contains(ConsumerTenantId) || string.Equals(TenantId?.Trim(), ConsumerTenantId, StringComparison.OrdinalIgnoreCase) || string.Equals(TenantId?.Trim(), "consumers", StringComparison.OrdinalIgnoreCase),
-                    $"不接受 Microsoft 個人帳號的租用戶（{ConsumerTenantId}／consumers）：任何人都能申請個人帳號"),
+                (TrustedTenants().Contains(ConsumerTenantId) || string.Equals(TenantId?.Trim(), ConsumerTenantId, StringComparison.OrdinalIgnoreCase) || ConsumerAliases.Contains(TenantId?.Trim(), StringComparer.OrdinalIgnoreCase),
+                    $"不接受 Microsoft 個人帳號（{ConsumerTenantId}、common、consumers）：任何人都能申請個人帳號"),
                 (!Uri.TryCreate(Instance, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps, "Entra:Instance 必須是 https 開頭的完整網址"),
             }
             .Where(c => c.IsBad)

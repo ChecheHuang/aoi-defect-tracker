@@ -151,7 +151,7 @@ AOI-01,P20261213-0002,2026-12-13T08:15:09,NG,Scratch
 
 | F11 | 機台自動匯入 | 沒有 API：`Inbox:Path` 指定的資料夾裡，寫完的 `*.csv` 走 F1 同一套匯入，`{面板序號}[#任意].png／.jpg` 接到該序號最近一次判 NG 的面板並排進 AI 初判；處理完搬到 `processed/`（整份用不了的、不收的影像格式、檔名不合規則、0 byte、面板判 OK 的影像到 `failed/`），旁邊寫 `*.report.txt`；匯入紀錄的 Source 是 `Inbox` |
 
-| F14 | Microsoft 登入 | `GET /api/auth/config`（不用登入）→ `{ entra: { enabled, clientId, authority } }`；`POST /api/auth/entra/nonce`（不用登入）→ `{ nonce }`，一次性、10 分鐘有效，未啟用回 404；`POST /api/auth/entra`（body：idToken）→ 跟 `/api/auth/login` 相同的回應。ID token 必須是 Entra 簽的（JWKS）、RS256、`aud` 是 `Entra:ClientId`、`iss` 是信任的租用戶（多租用戶時 `tid` 在 `Entra:AllowedTenantIds` 裡，個人帳號租用戶一律不收）、未過期（容忍 2 分鐘）、簽發不超過 10 分鐘、帶著本系統發且沒用過的 nonce、沒有 `scp`／`idtyp`／`azp`／`appid`。nonce 比對成功就作廢。任何失敗（含未啟用）回 401，訊息相同；Microsoft 連不上時 30 秒內的請求直接 401 |
+| F14 | Microsoft 登入 | `GET /api/auth/config`（不用登入）→ `{ entra: { enabled, clientId, authority } }`；`POST /api/auth/entra/nonce`（不用登入）→ `{ nonce }`，一次性、10 分鐘有效，未啟用回 404；`POST /api/auth/entra`（body：idToken）→ 跟 `/api/auth/login` 相同的回應。ID token 必須是 Entra 簽的（JWKS）、RS256、`aud` 是 `Entra:ClientId`、`iss` 是信任的租用戶（多租用戶時 `tid` 在 `Entra:AllowedTenantIds` 裡，個人帳號租用戶一律不收）、未過期（容忍 2 分鐘）、簽發不超過 10 分鐘、帶著本系統發且沒用過的 nonce、沒有 `scp`／`idtyp`／`azp`／`appid`。nonce 比對成功就作廢。任何失敗（含未啟用）回 401，訊息相同；Microsoft 連不上時 30 秒內的請求直接 401。`/api/auth/login`、`/api/auth/entra`、`/api/auth/entra/nonce` 依來源 IP 限流，三個合計每分鐘 30 次（`Auth:RateLimit:PermitPerMinute`），超過回 429；`Entra:TenantId` 只接受租用戶 GUID 或 `organizations` |
 
 | F13 | 良率告警 | `GET /api/alerts?limit` → `{ enabled, items }`，最近的告警與送出狀態。通知以 `POST {"text": "..."}` 送到 `Alerts:WebhookUrl`，失敗重試（30 秒起加倍、最多 5 次） |
 

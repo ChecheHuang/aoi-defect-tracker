@@ -53,6 +53,8 @@ public sealed class ApiFixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("Auth__SigningKey", "只給測試用的簽章金鑰-0123456789-abcdefghijklmnop");
         Environment.SetEnvironmentVariable("Images__RootPath", ImageRoot);
         Environment.SetEnvironmentVariable("Gemini__ApiKey", GeminiTestKey);
+        // 測試從同一個來源送很多次登入；限流本身在 RateLimitTests 另外用小的上限測
+        Environment.SetEnvironmentVariable("Auth__RateLimit__PermitPerMinute", "1000000");
         _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(host => host.ConfigureTestServices(services =>
             services.AddHttpClient<GeminiImageAssessor>().ConfigurePrimaryHttpMessageHandler(() => Gemini)));
         _ = _factory.Server; // 觸發啟動與 migration

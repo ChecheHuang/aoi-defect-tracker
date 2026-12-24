@@ -48,10 +48,11 @@ public static class FakeEntra
     }
 
     /// <summary>JWKS 格式的公鑰（給假的 OIDC 端點回）。</summary>
-    public static string Jwks()
+    /// <param name="keyIssuer">Entra 的 JWKS 每把金鑰都帶 issuer（多租用戶的金鑰是 {tenantid} 範本）。</param>
+    public static string Jwks(string keyIssuer = IssuerTemplate)
     {
         var p = SigningKey.Rsa.ExportParameters(includePrivateParameters: false);
-        return JsonSerializer.Serialize(new { keys = new[] { new { kty = "RSA", use = "sig", kid = KeyId, n = Base64UrlEncoder.Encode(p.Modulus), e = Base64UrlEncoder.Encode(p.Exponent) } } });
+        return JsonSerializer.Serialize(new { keys = new[] { new { kty = "RSA", use = "sig", kid = KeyId, n = Base64UrlEncoder.Encode(p.Modulus), e = Base64UrlEncoder.Encode(p.Exponent), issuer = keyIssuer } } });
     }
 
     /// <param name="nonce">本系統發的 nonce；null 代表 token 裡沒有 nonce claim。</param>
@@ -490,10 +491,10 @@ public sealed class EntraApiTests(ApiFixture fixture) : IAsyncLifetime
         Assert.Equal("Viewer", sameEmail.GetProperty("role").GetString());
     }
 
-    private (WebApplicationFactory<Program> Factory, FakeOidcEndpoint Oidc, FakeTimeProvider Clock) RealMetadataFactory()
+    private (WebApplicationFactory<Program> Factory, FakeOidcEndpoint Oidc, FakeTimeProvider Clock) RealMetadataFactory(string keyIssuer = FakeEntra.IssuerTemplate)
     {
         // 不換掉 ConfigurationManager，只換掉它的 HTTP：用真的 ConfigurationManager 量它多久去抓一次
-        var oidc = new FakeOidcEndpoint(FakeEntra.IssuerOf(FakeEntra.TenantId));
+        var oidc = new FakeOidcEndpoint(FakeEntra.IssuerOf(FakeEntra.TenantId), keyIssuer);
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var factory = fixture.Factory.WithWebHostBuilder(host => host.ConfigureTestServices(services =>
         {
@@ -576,10 +577,58 @@ public sealed class EntraApiTests(ApiFixture fixture) : IAsyncLifetime
 
         Assert.True(oidc.MetadataRequests >= 3, $"抓了 {oidc.MetadataRequests} 次");
     }
+
+    [Fact]
+    public async Task 驗證失敗不作廢nonce_同一個nonce接著送正確的token可以登入()
+    {
+        var nonce = await Nonce(_factory);
+        var oid = NewOid();
+
+        var wrongAudience = await SignIn(_factory, FakeEntra.IdToken(nonce, oid, audience: "00000003-0000-0000-c000-000000000000"));
+        var correct = await SignIn(_factory, FakeEntra.IdToken(nonce, oid));
+
+        await AssertRejected(wrongAudience);
+        Assert.Equal(HttpStatusCode.OK, correct.StatusCode);
+    }
+
+    [Fact]
+    public async Task ClientId寫成大寫加空白_aud照樣比對得上_設定端點回小寫()
+    {
+        await using var factory = EntraFactory(o =>
+        {
+            o.ClientId = $"  {FakeEntra.ClientId.ToUpperInvariant()} ";
+            o.TenantId = FakeEntra.TenantId;
+        }, metadataIssuer: FakeEntra.IssuerOf(FakeEntra.TenantId));
+
+        var config = (await Json(await factory.CreateClient().GetAsync("/api/auth/config"))).GetProperty("entra");
+        var response = await SignIn(factory, n => FakeEntra.IdToken(n, NewOid()));
+
+        Assert.Equal(FakeEntra.ClientId, config.GetProperty("clientId").GetString());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task 簽章金鑰的issuer是別的租用戶_就算簽章對也不收()
+    {
+        // JWKS 裡這把金鑰標明屬於另一個租用戶：token 的 iss 是我們的租用戶，金鑰卻不是它的（Storm-0558 型的問題）
+        var (factory, _, _) = RealMetadataFactory(keyIssuer: FakeEntra.IssuerOf(FakeEntra.OtherTenantId));
+        await using var owned = factory;
+
+        await AssertRejected(await SignIn(factory, n => FakeEntra.IdToken(n, NewOid())));
+    }
+
+    [Fact]
+    public async Task 簽章金鑰的issuer是這個租用戶_可以登入()
+    {
+        var (factory, _, _) = RealMetadataFactory(keyIssuer: FakeEntra.IssuerOf(FakeEntra.TenantId));
+        await using var owned = factory;
+
+        Assert.Equal(HttpStatusCode.OK, (await SignIn(factory, n => FakeEntra.IdToken(n, NewOid()))).StatusCode);
+    }
 }
 
 /// <summary>假的 Entra OIDC 端點：回 metadata 與 JWKS，記下被抓了幾次；IsDown 時模擬連不上。</summary>
-public sealed class FakeOidcEndpoint(string issuer) : HttpMessageHandler
+public sealed class FakeOidcEndpoint(string issuer, string keyIssuer = FakeEntra.IssuerTemplate) : HttpMessageHandler
 {
     private const string JwksUri = "https://login.microsoftonline.com/fake/discovery/v2.0/keys";
 
@@ -605,7 +654,7 @@ public sealed class FakeOidcEndpoint(string issuer) : HttpMessageHandler
                 ["authorization_endpoint"] = "https://login.microsoftonline.com/fake/oauth2/v2.0/authorize",
                 ["id_token_signing_alg_values_supported"] = new[] { "RS256" },
             })
-            : FakeEntra.Jwks();
+            : FakeEntra.Jwks(keyIssuer);
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
     }
 

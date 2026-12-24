@@ -124,7 +124,7 @@ Gemini 直接用 HTTP 呼叫 REST API，沒有另外裝 SDK，回應指定成 JS
 
 AI 初判是背景佇列，佇列就是影像資料表本身：上傳時狀態記成「排隊中」，背景 worker 一次取一張、先把狀態搶成「處理中」再呼叫模型，結果寫回同一列。狀態與時間是 EF Core 的併發權杖，worker 取走、人按「重新初判」、結果寫回，三種寫入都帶著「讀出來時的狀態」當條件，同時動手只有一個成功。狀態存在資料庫而不是記憶體佇列，程序重啟後排隊中的照樣會被處理；在等模型時重啟、停在處理中的，超過 60 秒（模型逾時的兩倍）worker 會自動接手。上傳不再等模型，模型慢或掛掉都不會拖住請求，也不必擔心 Nginx 的 60 秒逾時。
 
-Microsoft 帳號登入時，前端（MSAL）拿到的 ID token 只用來換一次本系統的 token，之後呼叫 API 都用本系統的 token，跟帳號密碼登入走同一條路：授權規則、複判人員、token 效期都不用分兩套。後端自己驗 ID token 的簽章（從 Entra 的 OIDC metadata 抓公鑰，快取並跟著金鑰輪替；Microsoft 連不上時冷卻 30 秒，不讓每個請求都去等逾時）、`iss`、`aud`、效期、只收 RS256，還要帶著後端發的一次性 nonce，access token 拿來冒充、同一張 ID token 換第二次都會被擋下。帳號與角色以 Entra 的 `oid`＋`tid` 與 App Roles 對應，不用 email、UPN：那些會改名、會被回收給新人，來賓帳號的 email 是對方組織填的值，都不能拿來做授權。
+Microsoft 帳號登入時，前端（MSAL）拿到的 ID token 只用來換一次本系統的 token，之後呼叫 API 都用本系統的 token，跟帳號密碼登入走同一條路：授權規則、複判人員、token 效期都不用分兩套。後端自己驗 ID token 的簽章（從 Entra 的 OIDC metadata 抓公鑰，快取並跟著金鑰輪替，簽章金鑰本身也要屬於這個 issuer；Microsoft 連不上時冷卻 30 秒，不讓每個請求都去等逾時）、`iss`、`aud`、效期、只收 RS256，還要帶著後端發的一次性 nonce，access token 拿來冒充、同一張 ID token 換第二次都會被擋下。帳號與角色以 Entra 的 `oid`＋`tid` 與 App Roles 對應，不用 email、UPN：那些會改名、會被回收給新人，來賓帳號的 email 是對方組織填的值，都不能拿來做授權。
 
 授權預設全部要登入（fallback policy），要公開的端點才個別標記；新增端點時忘了標，結果是「要登入」而不是「變成公開」。
 
@@ -212,13 +212,15 @@ ENTRA_OBJECT_ID_ROLES=<oid>=Qa
 
 不需要 client secret：前端是公開用戶端（PKCE），後端只用 Entra 公開的金鑰驗簽章。
 
-多個租用戶（例如集團裡幾家子公司各有租用戶）時，`ENTRA_TENANT_ID=organizations`，並在 `ENTRA_ALLOWED_TENANT_IDS` 用逗號列出允許的租用戶 ID。**這份清單是必填的**：任何人都能免費自建一個 Entra 租用戶，`organizations` 不加限制等於誰都能登入，而且對方的管理員還能替自己指派 `AOI.QA` 變成品管人員；沒列清單的話 API 不會啟動。Microsoft 個人帳號（outlook.com 等）共用的租用戶 `9188040d-6c67-4c5b-b112-36a304b66dad` 也是任何人都能申請，不能列進清單（列了 API 不會啟動），`ENTRA_TENANT_ID` 也不能填 `consumers`。
+多個租用戶（例如集團裡幾家子公司各有租用戶）時，`ENTRA_TENANT_ID=organizations`（不支援 `common`：它還會收 Microsoft 個人帳號），並在 `ENTRA_ALLOWED_TENANT_IDS` 用逗號列出允許的租用戶 ID。**這份清單是必填的**：任何人都能免費自建一個 Entra 租用戶，`organizations` 不加限制等於誰都能登入，而且對方的管理員還能替自己指派 `AOI.QA` 變成品管人員；沒列清單的話 API 不會啟動。Microsoft 個人帳號（outlook.com 等）共用的租用戶 `9188040d-6c67-4c5b-b112-36a304b66dad` 也是任何人都能申請，不能列進清單（列了 API 不會啟動），`ENTRA_TENANT_ID` 也不能填 `common`、`consumers`。
 
-設定改完 `docker compose up -d` 重建 API 容器就生效（前端不用重建：client id 與 authority 是從 `GET /api/auth/config` 讀的）。`ENTRA_CLIENT_ID` 有填、其他欄位不對（不是 GUID、角色對照表寫錯、oid 對照表寫成 email）時 API 啟動失敗，log 會列出是哪個欄位。登入頁讀不到 `/api/auth/config`（API 5xx 或連不上）時會顯示「Microsoft 帳號登入暫時無法使用」，不會默默把按鈕藏起來。
+設定改完 `docker compose up -d` 重建 API 容器就生效（前端不用重建：client id 與 authority 是從 `GET /api/auth/config` 讀的）。`ENTRA_CLIENT_ID` 寫成大寫或前後有空白沒關係，會正規化成小寫 GUID 再比對 `aud`。有填、其他欄位不對（不是 GUID、角色對照表寫錯、oid 對照表寫成 email）時 API 啟動失敗，log 會列出是哪個欄位。登入頁讀不到 `/api/auth/config`（API 5xx 或連不上）時會顯示「Microsoft 帳號登入暫時無法使用」，不會默默把按鈕藏起來。
 
 **怎麼測**
 
-- 沒有 Entra 租用戶也能測後端：`dotnet test --filter EntraApiTests` 用本地產生的 RSA 金鑰簽假的 ID token，OIDC metadata 換成固定的設定、或用假的 HTTP 端點餵給真的 `ConfigurationManager`，不會連 Microsoft。涵蓋正確登入、錯 `aud`、錯 `iss`、別的租用戶、個人帳號租用戶、多租用戶的允許清單內外、過期、簽發超過 10 分鐘、簽章錯、竄改內容、`alg: none`、alg confusion（拿公鑰 PEM 當 HS256 密鑰簽）、access token 冒充（`scp`、`idtyp`、`azp`、`appid`）、沒有 nonce、偽造或過期的 nonce、同一張 token 換兩次、亂填 `kid`、Microsoft 連不上、未啟用、設定錯誤時啟動失敗、第一次登入建帳號、再次登入沿用、App Role 與 oid 的角色對應與降級、同時第一次登入。
+登入端點（`/api/auth/login`、`/api/auth/entra`、`/api/auth/entra/nonce`）依來源 IP 限流，三個合計每分鐘 30 次（`Auth:RateLimit:PermitPerMinute`），超過回 429 並帶 `Retry-After`。在 Nginx 後面時，來源 IP 取自 `X-Forwarded-For`，但只相信 `ReverseProxy:KnownNetworks`（compose 預設是 Docker 的私有網段）送來的標頭、只取 Nginx 附加的最後一個位址；使用者自己帶的 `X-Forwarded-For` 換不到新的額度。所以 API 的埠號（5080）不要對外開放，只讓 Nginx 連。
+
+- 沒有 Entra 租用戶也能測後端：`dotnet test --filter EntraApiTests` 用本地產生的 RSA 金鑰簽假的 ID token，OIDC metadata 換成固定的設定、或用假的 HTTP 端點餵給真的 `ConfigurationManager`，不會連 Microsoft。涵蓋正確登入、錯 `aud`、錯 `iss`、別的租用戶、個人帳號租用戶、多租用戶的允許清單內外、過期、簽發超過 10 分鐘、簽章錯、竄改內容、`alg: none`、alg confusion（拿公鑰 PEM 當 HS256 密鑰簽）、access token 冒充（`scp`、`idtyp`、`azp`、`appid`）、簽章金鑰屬於別的租用戶、沒有 nonce、偽造或過期的 nonce、同一張 token 換兩次、驗證失敗不會作廢 nonce、ClientId 大小寫與空白、亂填 `kid`、Microsoft 連不上、未啟用、設定錯誤時啟動失敗、第一次登入建帳號、再次登入沿用、App Role 與 oid 的角色對應與降級、同時第一次登入、有 Microsoft 帳號時 migration 回滾再升級、登入限流（含 Nginx 後面的 `X-Forwarded-For`）。
 - 有租用戶的話：照上面設定後用 `http://localhost:8080` 登入，`/api/auth/me` 的 `username` 是 `entra-<oid>`；在企業應用程式把自己指派到 `AOI.QA`，登出再登入就看得到匯入頁。
 
 ## 換成 SQL Server
@@ -267,7 +269,7 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| POST | `/api/auth/login` | 帳號密碼換 token（8 小時有效） |
+| POST | `/api/auth/login` | 帳號密碼換 token（8 小時有效）；登入端點依 IP 限流，超過回 429 |
 | GET | `/api/auth/me` | 目前登入的人與角色 |
 | GET | `/api/auth/config` | 登入頁用的設定：Microsoft 登入有沒有啟用、MSAL 的 client id 與 authority；不用登入 |
 | POST | `/api/auth/entra/nonce` | 一次性的 nonce（10 分鐘內有效），給 MSAL 帶去 Entra；不用登入；未啟用回 404 |

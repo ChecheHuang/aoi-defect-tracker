@@ -77,6 +77,12 @@ namespace AoiTracker.Migrations.Oracle.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // 回滾時 PasswordHash 要改回 NOT NULL，但 Microsoft 登入建立的帳號是 NULL。先填一個「格式正確、永遠比對不到」的雜湊
+            // （Base64 的單一 0x00 位元組：PasswordHasher 認得版本、長度不對就回 Failed，不會丟例外），這些帳號回滾後等於停用。
+            // 不能填空字串：Oracle 的 '' 就是 NULL，ALTER 一樣會 ORA-02296 失敗；Oracle 的 DDL 又會自動 commit，
+            // 失敗時前面已經刪掉的欄位與索引回不來，資料庫會停在半套的狀態，所以這一步一定要放在最前面
+            migrationBuilder.Sql("""UPDATE "APP_USERS" SET "PasswordHash" = 'AA==' WHERE "PasswordHash" IS NULL""");
+
             migrationBuilder.DropIndex(
                 name: "IX_APP_USERS_External",
                 table: "APP_USERS");

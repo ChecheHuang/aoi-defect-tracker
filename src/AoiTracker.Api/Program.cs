@@ -12,6 +12,7 @@ using AoiTracker.Infrastructure.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols;
@@ -93,6 +94,17 @@ builder.Services.AddSingleton<BaseConfigurationManager>(sp =>
 builder.Services.AddSingleton<EntraMetadata>();
 builder.Services.AddSingleton<LoginNonces>();
 builder.Services.AddSingleton<EntraTokenValidator>();
+// 不用登入的登入端點依來源 IP 限流（Auth:RateLimit:PermitPerMinute）
+builder.Services.AddLoginRateLimit(builder.Configuration);
+// 在 Nginx 後面時，來源 IP 要從 X-Forwarded-For 取，限流才是「每個使用者」而不是「整個 Nginx」一桶。
+// 只相信 ReverseProxy:KnownNetworks 列的網段（Nginx 所在的 Docker 網路）送來的標頭，別人自己帶 X-Forwarded-For 不算數；
+// ForwardLimit 預設 1：只取 Nginx 自己附加的最後一個位址，使用者偽造的前面幾個不採用
+builder.Services.Configure<ForwardedHeadersOptions>(o =>
+{
+    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    foreach (var network in LoginRateLimit.KnownProxyNetworks(builder.Configuration["ReverseProxy:KnownNetworks"]))
+        o.KnownIPNetworks.Add(network);
+});
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -131,6 +143,8 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
 
 var app = builder.Build();
 
+app.UseForwardedHeaders();
+
 // DomainException 是使用者輸入違反規則，回 400；同一片被別人搶先複判、同一批資料被別人搶先匯入、
 // 同一張影像還在排隊或正在初判回 409；影像有紀錄但檔案不見了回 404；其他回 500
 app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
@@ -153,6 +167,7 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 app.UseSwagger();
 app.UseSwaggerUI();
 app.UseCors();
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();

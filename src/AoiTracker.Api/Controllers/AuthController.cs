@@ -5,6 +5,7 @@ using AoiTracker.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -40,8 +41,10 @@ public class AuthController(AoiDbContext db, TokenIssuer tokens, IOptions<EntraO
     /// <summary>用帳號密碼換 token。之後的請求帶 Authorization: Bearer。</summary>
     [AllowAnonymous]
     [HttpPost("login")]
+    [EnableRateLimiting(LoginRateLimitOptions.PolicyName)]
     [ProducesResponseType<LoginResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<LoginResponse>> Login(LoginRequest request, CancellationToken ct)
     {
         // 帳號一律小寫：SQL Server 預設不分大小寫、Oracle 分，不先統一的話兩邊行為會不同
@@ -63,7 +66,7 @@ public class AuthController(AoiDbContext db, TokenIssuer tokens, IOptions<EntraO
     {
         var entra = entraOptions.Value;
         return new AuthConfig(entra.IsEnabled
-            ? new EntraClientConfig(Enabled: true, ClientId: entra.ClientId, Authority: entra.Authority)
+            ? new EntraClientConfig(Enabled: true, ClientId: entra.Audience, Authority: entra.Authority)
             : new EntraClientConfig(Enabled: false, ClientId: null, Authority: null));
     }
 
@@ -73,6 +76,7 @@ public class AuthController(AoiDbContext db, TokenIssuer tokens, IOptions<EntraO
     /// </summary>
     [AllowAnonymous]
     [HttpPost("entra/nonce")]
+    [EnableRateLimiting(LoginRateLimitOptions.PolicyName)]
     public ActionResult<LoginNonce> IssueNonce([FromServices] LoginNonces nonces)
     {
         if (!entraOptions.Value.IsEnabled) return NotFound();
@@ -85,8 +89,10 @@ public class AuthController(AoiDbContext db, TokenIssuer tokens, IOptions<EntraO
     /// </summary>
     [AllowAnonymous]
     [HttpPost("entra")]
+    [EnableRateLimiting(LoginRateLimitOptions.PolicyName)]
     [ProducesResponseType<LoginResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<LoginResponse>> LoginWithEntra(EntraLoginRequest request, [FromServices] EntraTokenValidator validator, CancellationToken ct)
     {
         var identity = string.IsNullOrWhiteSpace(request.IdToken) ? null : await validator.ValidateAsync(request.IdToken, ct);
