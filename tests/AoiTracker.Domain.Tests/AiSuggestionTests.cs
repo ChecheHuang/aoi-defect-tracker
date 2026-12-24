@@ -53,7 +53,9 @@ public class AiAgreementTests
     private static readonly DateTime T0 = new(2026, 12, 23, 0, 0, 0, DateTimeKind.Utc);
 
     private static AiReviewPair Pair(long resultId, ReviewStatus ai, ReviewStatus human, int minutes = 0, long imageId = 1) =>
-        new(ResultId: resultId, ImageId: imageId, UploadedAtUtc: T0.AddMinutes(minutes), AiVerdict: ai, HumanStatus: human);
+        new(ResultId: resultId, ImageId: imageId, UploadedAtUtc: T0.AddMinutes(minutes), AiVerdict: ai,
+            AiDefectType: ai == ReviewStatus.ConfirmedDefect ? DefectType.Scratch : null, AiConfidence: 0.8,
+            AoiDefectType: DefectType.Scratch, HumanStatus: human);
 
     [Fact]
     public void 以面板為單位_同一片多張影像取最後上傳的那張()

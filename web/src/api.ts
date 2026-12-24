@@ -87,6 +87,37 @@ export interface AiAgreementSummary {
   aiFalseCallHumanDefect: number
 }
 
+// 分母少於 minSampleForRate 片時 rate 是 null：樣本太少，畫面只顯示片數，不顯示百分比
+export interface SampleRate { count: number; outOf: number; rate: number | null; isSmallSample: boolean }
+
+export interface ConfusionMatrix {
+  aiDefectHumanDefect: number
+  aiDefectHumanFalseCall: number
+  aiFalseCallHumanDefect: number
+  aiFalseCallHumanFalseCall: number
+  total: number
+  agreed: number
+}
+
+export interface DefectTypeEvaluation {
+  aoiDefectType: DefectType | null
+  matrix: ConfusionMatrix
+  agreement: SampleRate
+  // AI 與人都判真不良時，AI 猜的缺陷類型跟 AOI 機台一樣的片數
+  defectTypeMatch: SampleRate
+}
+
+export interface ThresholdEvaluation { minConfidence: number; coverage: SampleRate; agreement: SampleRate }
+
+export interface AiEvaluationReport {
+  panels: number
+  overall: ConfusionMatrix
+  agreement: SampleRate
+  byDefectType: DefectTypeEvaluation[]
+  thresholds: ThresholdEvaluation[]
+  minSampleForRate: number
+}
+
 export interface Paged<T> { items: T[]; total: number; page: number; pageSize: number }
 
 export interface YieldSummary {
@@ -209,6 +240,9 @@ export async function fetchImageUrl(imageId: number): Promise<string> {
 
 export const getAiAgreement = ({ from, to }: { from: string; to: string }) =>
   request<AiAgreementSummary>(`/api/reports/ai-agreement?${toQueryString({ from, to })}`)
+
+export const getAiEvaluation = ({ from, to }: { from: string; to: string }) =>
+  request<AiEvaluationReport>(`/api/reports/ai-evaluation?${toQueryString({ from, to })}`)
 
 export const getYield = ({ from, to, groupBy }: { from: string; to: string; groupBy: YieldGrouping }) =>
   request<YieldSummary[]>(`/api/reports/yield?${toQueryString({ from, to, groupBy })}`)

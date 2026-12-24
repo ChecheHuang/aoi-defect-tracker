@@ -5,9 +5,12 @@ import { use } from 'echarts/core'
 import { BarChart, LineChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { ApiError, downloadExcel, getAiAgreement, getDefects, getYield, type AiAgreementSummary, type DefectCount, type YieldSummary } from '../api'
+import {
+  ApiError, downloadExcel, getAiAgreement, getAiEvaluation, getDefects, getYield,
+  type AiAgreementSummary, type AiEvaluationReport, type DefectCount, type YieldSummary,
+} from '../api'
 import DateRange from '../components/DateRange.vue'
-import { addDays, DEFECT_LABELS, formatPercent, taipeiToday } from '../format'
+import { addDays, DEFECT_LABELS, formatPercent, formatSampleRate, taipeiToday } from '../format'
 
 use([LineChart, BarChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
@@ -17,6 +20,7 @@ const byDay = ref<YieldSummary[]>([])
 const byMachine = ref<YieldSummary[]>([])
 const defects = ref<DefectCount[]>([])
 const agreement = ref<AiAgreementSummary | null>(null)
+const evaluation = ref<AiEvaluationReport | null>(null)
 const error = ref('')
 
 // 只採用最後一次送出的查詢結果（先送的可能比較晚回來）
@@ -32,11 +36,12 @@ async function load() {
       getYield({ ...range, groupBy: 'Machine' }),
       getDefects(range),
       getAiAgreement(range),
+      getAiEvaluation(range),
     ])
-    if (ticket === latestQuery) [byDay.value, byMachine.value, defects.value, agreement.value] = loaded
+    if (ticket === latestQuery) [byDay.value, byMachine.value, defects.value, agreement.value, evaluation.value] = loaded
   } catch (e) {
     if (ticket !== latestQuery) return
-    ;[byDay.value, byMachine.value, defects.value, agreement.value] = [[], [], [], null]
+    ;[byDay.value, byMachine.value, defects.value, agreement.value, evaluation.value] = [[], [], [], null, null]
     error.value = e instanceof ApiError ? e.message : '載入失敗'
   }
 }
@@ -63,6 +68,24 @@ const defectChart = computed(() => ({
   yAxis: { type: 'value', name: '片數' },
   series: [{ type: 'bar', data: defects.value.map((d) => d.count) }],
 }))
+
+// 畫片數而不是百分比：樣本少時百分比會誤導，片數不會
+const thresholdChart = computed(() => {
+  const rows = evaluation.value?.thresholds ?? []
+  return {
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['達到門檻', '其中與人一致'], top: 0 },
+    grid: { left: 64, right: 24, top: 40, bottom: 32 },
+    xAxis: { type: 'category', data: rows.map((t) => `信心 ≥ ${t.minConfidence}`) },
+    yAxis: { type: 'value', name: '片數', minInterval: 1 },
+    series: [
+      { name: '達到門檻', type: 'bar', data: rows.map((t) => t.coverage.count) },
+      { name: '其中與人一致', type: 'bar', data: rows.map((t) => t.agreement.count) },
+    ],
+  }
+})
+
+const defectTypeLabel = (type: AiEvaluationReport['byDefectType'][number]['aoiDefectType']) => (type ? DEFECT_LABELS[type] : '未分類')
 
 async function exportExcel() {
   error.value = ''
@@ -107,6 +130,55 @@ onMounted(load)
         <li><span>AI 說誤判、人判真不良</span><b class="ng">{{ agreement.aiFalseCallHumanDefect }}</b></li>
       </ul>
       <p class="muted">只算這段期間已複判、且有 AI 建議的面板；同一片有多張影像時用最後一個建議。</p>
+    </div>
+
+    <div v-if="evaluation" class="card">
+      <h3>AI 初判評估</h3>
+      <p class="muted">
+        共 {{ evaluation.panels }} 片已複判且有 AI 建議的面板（同一片取最後上傳、有建議的那張影像）。
+        分母少於 {{ evaluation.minSampleForRate }} 片時只顯示片數，不算百分比。
+      </p>
+      <template v-if="evaluation.panels">
+        <table>
+          <caption>依 AOI 判的缺陷類型：AI 建議 × 人工判定</caption>
+          <thead>
+            <tr>
+              <th>AOI 缺陷類型</th><th>片數</th>
+              <th>AI 真不良・人真不良</th><th>AI 真不良・人誤判</th><th>AI 誤判・人真不良</th><th>AI 誤判・人誤判</th>
+              <th>一致</th><th>缺陷類型與 AOI 相同</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="d in evaluation.byDefectType" :key="d.aoiDefectType ?? 'none'">
+              <td>{{ defectTypeLabel(d.aoiDefectType) }}</td><td>{{ d.matrix.total }}</td>
+              <td>{{ d.matrix.aiDefectHumanDefect }}</td><td>{{ d.matrix.aiDefectHumanFalseCall }}</td>
+              <td class="ng">{{ d.matrix.aiFalseCallHumanDefect }}</td><td>{{ d.matrix.aiFalseCallHumanFalseCall }}</td>
+              <td>{{ formatSampleRate(d.agreement) }}</td><td>{{ formatSampleRate(d.defectTypeMatch) }}</td>
+            </tr>
+            <tr>
+              <th>合計</th><td>{{ evaluation.overall.total }}</td>
+              <td>{{ evaluation.overall.aiDefectHumanDefect }}</td><td>{{ evaluation.overall.aiDefectHumanFalseCall }}</td>
+              <td class="ng">{{ evaluation.overall.aiFalseCallHumanDefect }}</td><td>{{ evaluation.overall.aiFalseCallHumanFalseCall }}</td>
+              <td>{{ formatSampleRate(evaluation.agreement) }}</td><td></td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="muted">「AI 誤判・人真不良」是最危險的一格：照 AI 的建議放行，就會漏掉真的不良。缺陷類型只在 AI 與人都判真不良時比。</p>
+
+        <div class="grid">
+          <table>
+            <caption>信心門檻：只採用信心夠高的建議</caption>
+            <thead><tr><th>門檻</th><th>涵蓋（達到門檻）</th><th>一致率（達到門檻的面板中）</th></tr></thead>
+            <tbody>
+              <tr v-for="t in evaluation.thresholds" :key="t.minConfidence">
+                <td>信心 ≥ {{ t.minConfidence }}</td><td>{{ formatSampleRate(t.coverage) }}</td><td>{{ formatSampleRate(t.agreement) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <VChart class="chart" :option="thresholdChart" autoresize />
+        </div>
+        <p class="muted">門檻越高，達到門檻的面板越少（涵蓋率下降），但留下來的建議通常越準；模型自己報的信心沒有校準過，要看這張表決定門檻。</p>
+      </template>
     </div>
 
     <h3>各機台</h3>

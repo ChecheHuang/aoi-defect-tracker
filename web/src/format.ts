@@ -20,6 +20,12 @@ export const formatTaipei = (utcIso: string | null): string =>
 export const formatPercent = (ratio: number | null): string =>
   ratio === null ? '—' : `${(ratio * 100).toFixed(2)}%`
 
+// 樣本夠多才顯示百分比；太少時後端不給比例（rate 是 null），只寫「幾片裡幾片」，免得 2/3 看起來像精確的 66.67%
+export const formatSampleRate = ({ count, outOf, rate }: { count: number; outOf: number; rate: number | null }): string => {
+  if (outOf === 0) return '—'
+  return rate === null ? `${count} / ${outOf} 片` : `${formatPercent(rate)}（${count} / ${outOf}）`
+}
+
 // en-CA 的日期格式剛好是 yyyy-MM-dd
 export const taipeiToday = (now: Date = new Date()): string =>
   new Intl.DateTimeFormat('en-CA', { timeZone: TAIPEI }).format(now)

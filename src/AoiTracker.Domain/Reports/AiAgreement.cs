@@ -1,8 +1,16 @@
 namespace AoiTracker.Domain.Reports;
 
-/// <summary>一張影像的 AI 建議，配上那片面板目前（人做的）複判結果。</summary>
+/// <summary>一張影像的 AI 建議，配上那片面板目前（人做的）複判結果與 AOI 機台判的缺陷類型。</summary>
 /// <remarks>只放已經拿到建議的影像。</remarks>
-public sealed record AiReviewPair(long ResultId, long ImageId, DateTime UploadedAtUtc, ReviewStatus AiVerdict, ReviewStatus HumanStatus);
+public sealed record AiReviewPair(
+    long ResultId,
+    long ImageId,
+    DateTime UploadedAtUtc,
+    ReviewStatus AiVerdict,
+    DefectType? AiDefectType,
+    double AiConfidence,
+    DefectType? AoiDefectType,
+    ReviewStatus HumanStatus);
 
 public sealed record AiAgreementSummary(
     int Compared,
@@ -21,11 +29,7 @@ public static class AiAgreement
     /// </summary>
     public static AiAgreementSummary Summarize(IReadOnlyCollection<AiReviewPair> pairs)
     {
-        var latestPerPanel = pairs
-            .Where(p => p.HumanStatus is ReviewStatus.ConfirmedDefect or ReviewStatus.FalseCall)
-            .GroupBy(p => p.ResultId)
-            .Select(g => g.OrderByDescending(p => p.UploadedAtUtc).ThenByDescending(p => p.ImageId).First())
-            .ToList();
+        var latestPerPanel = LatestReviewedPerPanel(pairs);
 
         var agreed = latestPerPanel.Count(p => p.AiVerdict == p.HumanStatus);
         return new AiAgreementSummary(
@@ -35,4 +39,15 @@ public static class AiAgreement
             AiDefectHumanFalseCall: latestPerPanel.Count(p => p.AiVerdict == ReviewStatus.ConfirmedDefect && p.HumanStatus == ReviewStatus.FalseCall),
             AiFalseCallHumanDefect: latestPerPanel.Count(p => p.AiVerdict == ReviewStatus.FalseCall && p.HumanStatus == ReviewStatus.ConfirmedDefect));
     }
+
+    /// <summary>
+    /// 每片已複判的面板留一個 AI 建議：最後上傳、且有建議的那張影像。一致率與初判評估報表都用這條規則，
+    /// 前端複判畫面對照的也是同一張。
+    /// </summary>
+    public static IReadOnlyList<AiReviewPair> LatestReviewedPerPanel(IReadOnlyCollection<AiReviewPair> pairs) =>
+        pairs
+            .Where(p => p.HumanStatus is ReviewStatus.ConfirmedDefect or ReviewStatus.FalseCall)
+            .GroupBy(p => p.ResultId)
+            .Select(g => g.OrderByDescending(p => p.UploadedAtUtc).ThenByDescending(p => p.ImageId).First())
+            .ToList();
 }

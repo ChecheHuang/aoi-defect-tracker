@@ -1,4 +1,5 @@
 using AoiTracker.Domain;
+using AoiTracker.Domain.Images;
 using AoiTracker.Domain.Reports;
 using AoiTracker.Infrastructure;
 using Microsoft.EntityFrameworkCore;
@@ -45,6 +46,40 @@ public static class ReportData
                 DefectType: r.DefectType,
                 ReviewStatus: r.ReviewStatus,
                 Count: r.Count))
+            .ToList();
+    }
+
+    /// <summary>
+    /// 範圍內已複判的 NG 面板，每張拿到 AI 建議的影像一列（同一片可能有好幾列，取哪一張由 Domain 決定）。
+    /// 一致率與初判評估報表共用。
+    /// </summary>
+    public static async Task<IReadOnlyList<AiReviewPair>> LoadAiReviewPairsAsync(AoiDbContext db, DateOnly from, DateOnly to, CancellationToken ct)
+    {
+        var (start, end) = TaiwanTime.RangeUtc(from: from, to: to);
+        var rows = await db.DefectImages
+            .Where(i => i.AiStatus == AiAssessmentStatus.Succeeded)
+            .Join(db.Results, i => i.ResultId, r => r.Id, (i, r) => new { Image = i, Result = r })
+            .Where(x => x.Result.InspectedAtUtc >= start && x.Result.InspectedAtUtc < end
+                        && (x.Result.ReviewStatus == ReviewStatus.ConfirmedDefect || x.Result.ReviewStatus == ReviewStatus.FalseCall))
+            .Select(x => new
+            {
+                x.Result.Id,
+                ImageId = x.Image.Id,
+                x.Image.UploadedAtUtc,
+                x.Image.AiVerdict,
+                x.Image.AiDefectType,
+                x.Image.AiConfidence,
+                AoiDefectType = x.Result.DefectType,
+                x.Result.ReviewStatus,
+            })
+            .ToListAsync(ct);
+
+        // 成功的初判一定有結果與信心（Domain 的 RecordSuggestion 一起寫）
+        return rows
+            .Select(r => new AiReviewPair(
+                ResultId: r.Id, ImageId: r.ImageId, UploadedAtUtc: r.UploadedAtUtc,
+                AiVerdict: r.AiVerdict!.Value, AiDefectType: r.AiDefectType, AiConfidence: r.AiConfidence!.Value,
+                AoiDefectType: r.AoiDefectType, HumanStatus: r.ReviewStatus))
             .ToList();
     }
 }

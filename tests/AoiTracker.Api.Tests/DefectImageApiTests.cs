@@ -526,6 +526,36 @@ public sealed class DefectImageApiTests(ApiFixture fixture) : IAsyncLifetime
         Assert.Equal(0.5, summary.GetProperty("agreementRate").GetDouble());
         Assert.Equal(1, summary.GetProperty("aiDefectHumanFalseCall").GetInt32());
     }
+
+    [Fact]
+    public async Task AI初判評估_依缺陷類型的混淆矩陣與信心門檻_樣本少時不給百分比()
+    {
+        const string Date = "2026-10-23";
+        var scratchHit = await ImportPanel(date: Date, serial: "P-EVA-1");
+        var scratchWrongType = await ImportPanel(date: Date, serial: "P-EVA-2");
+        var muraMissed = await ImportPanel(date: Date, serial: "P-EVA-3", verdict: "NG,Mura");
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Scratch", confidence: 0.95);
+        await Upload(scratchHit, Png("eva-1"));
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "ConfirmedDefect", defectType: "Particle", confidence: 0.75);
+        await Upload(scratchWrongType, Png("eva-2"));
+        fixture.Gemini.Respond = () => FakeGeminiHandler.Suggestion(verdict: "FalseCall", defectType: "None", confidence: 0.6);
+        await Upload(muraMissed, Png("eva-3"));
+        foreach (var id in new[] { scratchHit, scratchWrongType, muraMissed })
+            await Qa.PatchAsJsonAsync($"/api/results/{id}/review", new { status = "ConfirmedDefect", seenStatus = "Pending" });
+
+        var report = await ReadJson(await Qa.GetAsync($"/api/reports/ai-evaluation?from={Date}&to={Date}"));
+
+        Assert.Equal(3, report.GetProperty("panels").GetInt32());
+        Assert.Equal(2, report.GetProperty("overall").GetProperty("aiDefectHumanDefect").GetInt32());
+        Assert.Equal(1, report.GetProperty("overall").GetProperty("aiFalseCallHumanDefect").GetInt32());
+        var scratch = report.GetProperty("byDefectType").EnumerateArray().Single(d => d.GetProperty("aoiDefectType").GetString() == "Scratch");
+        Assert.Equal((1, 2), (scratch.GetProperty("defectTypeMatch").GetProperty("count").GetInt32(), scratch.GetProperty("defectTypeMatch").GetProperty("outOf").GetInt32()));
+        var strict = report.GetProperty("thresholds").EnumerateArray().Single(t => t.GetProperty("minConfidence").GetDouble() == 0.9);
+        Assert.Equal((1, 3), (strict.GetProperty("coverage").GetProperty("count").GetInt32(), strict.GetProperty("coverage").GetProperty("outOf").GetInt32()));
+        // 只有 3 片：不給百分比，標成樣本不足
+        Assert.Equal(JsonValueKind.Null, report.GetProperty("agreement").GetProperty("rate").ValueKind);
+        Assert.True(report.GetProperty("agreement").GetProperty("isSmallSample").GetBoolean());
+    }
 }
 
 public sealed class FileSystemImageStoreTests : IDisposable

@@ -1,10 +1,7 @@
 using AoiTracker.Api.Reports;
-using AoiTracker.Domain;
-using AoiTracker.Domain.Images;
 using AoiTracker.Domain.Reports;
 using AoiTracker.Infrastructure;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 
 namespace AoiTracker.Api.Controllers;
 
@@ -37,23 +34,19 @@ public class ReportsController(AoiDbContext db) : ControllerBase
     /// 同一片有多張影像時，用最後上傳、且有建議的那張。比的是面板目前的複判結果（改判過就用改判後的）。
     /// </summary>
     [HttpGet("ai-agreement")]
-    public async Task<AiAgreementSummary> AiAgreementRate([FromQuery] DateOnly from, [FromQuery] DateOnly to, CancellationToken ct = default)
-    {
-        var (start, end) = TaiwanTime.RangeUtc(from: from, to: to);
-        var rows = await db.DefectImages
-            .Where(i => i.AiStatus == AiAssessmentStatus.Succeeded)
-            .Join(db.Results, i => i.ResultId, r => r.Id, (i, r) => new { Image = i, Result = r })
-            .Where(x => x.Result.InspectedAtUtc >= start && x.Result.InspectedAtUtc < end
-                        && (x.Result.ReviewStatus == ReviewStatus.ConfirmedDefect || x.Result.ReviewStatus == ReviewStatus.FalseCall))
-            .Select(x => new { x.Result.Id, ImageId = x.Image.Id, x.Image.UploadedAtUtc, x.Image.AiVerdict, x.Result.ReviewStatus })
-            .ToListAsync(ct);
+    public async Task<AiAgreementSummary> AiAgreementRate([FromQuery] DateOnly from, [FromQuery] DateOnly to, CancellationToken ct = default) =>
+        AiAgreement.Summarize(await ReportData.LoadAiReviewPairsAsync(db: db, from: from, to: to, ct: ct));
 
-        return AiAgreement.Summarize(rows
-            .Select(r => new AiReviewPair(
-                ResultId: r.Id, ImageId: r.ImageId, UploadedAtUtc: r.UploadedAtUtc,
-                AiVerdict: r.AiVerdict!.Value, HumanStatus: r.ReviewStatus))
-            .ToList());
-    }
+    /// <summary>
+    /// AI 初判評估：依 AOI 判的缺陷類型列出 AI 建議 × 人工判定的混淆矩陣與類型一致的片數，
+    /// 以及信心門檻 0.5／0.7／0.9 下的涵蓋率（達門檻的片數）與一致率。面板的取法跟一致率相同。
+    /// 分母少於 minSampleForRate（30）片時不給百分比（rate 是 null），只看 count／outOf。
+    /// </summary>
+    [HttpGet("ai-evaluation")]
+    public async Task<AiEvaluationReport> AiEvaluationResult([FromQuery] DateOnly from, [FromQuery] DateOnly to, CancellationToken ct = default) =>
+        AiEvaluation.Evaluate(
+            pairs: await ReportData.LoadAiReviewPairsAsync(db: db, from: from, to: to, ct: ct),
+            thresholds: AiEvaluation.DefaultThresholds);
 
     [HttpGet("yield.xlsx")]
     public async Task<IActionResult> ExportExcel([FromQuery] DateOnly from, [FromQuery] DateOnly to, CancellationToken ct = default)

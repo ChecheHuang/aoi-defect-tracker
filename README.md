@@ -36,7 +36,7 @@ flowchart LR
 
 | 專案 | 內容 |
 |---|---|
-| `AoiTracker.Domain` | CSV 驗證、良率計算、複判規則、影像格式驗證、AI 回應解析與一致率；純函式，不碰資料庫 |
+| `AoiTracker.Domain` | CSV 驗證、良率計算、複判規則、影像格式驗證、AI 回應解析、一致率與初判評估；純函式，不碰資料庫 |
 | `AoiTracker.Infrastructure` | EF Core 的 DbContext 與模型設定（與資料庫無關）、影像檔儲存介面與檔案系統實作 |
 | `AoiTracker.Migrations.Oracle`／`.SqlServer` | 各 provider 自己的 migration 與套件 |
 | `AoiTracker.Api` | Controller、CSV 匯入、影像上傳、報表、Excel 匯出，依設定選 provider；背景服務：收件夾自動匯入、AI 初判 worker（呼叫 Gemini） |
@@ -68,6 +68,8 @@ flowchart LR
 ![AI 初判示範：打開一片 AOI 判成色不均的 NG 面板，上傳瑕疵影像，視覺模型初判後顯示「疑似誤判」、信心與理由，建議放在複判按鈕旁對照，人填備註判誤判；最後在良率報表看到 AI 建議與人工複判的一致率](docs/images/ai-assessment.gif)
 
 上傳瑕疵影像 → AI 初判 → 對照建議由人判定 → 報表的 AI 一致率。錄影時使用 gemini-3.1-flash-lite（預設是 gemini-3.5-flash-lite），等待時間已縮短；影像是 `samples/images/` 的合成圖。
+
+良率報表另有「AI 初判評估」：依 AOI 判的缺陷類型，列出 AI 建議與人工最終判定的混淆矩陣（真不良／疑似誤判 × 人判真不良／誤判）、AI 猜的缺陷類型跟機台一不一樣，以及信心門檻 0.5、0.7、0.9 下各有幾片達到門檻（涵蓋率）、其中幾片跟人一致。這張表是用來決定「信心多高的建議可以拿來參考」。分母不到 30 片時只顯示「幾片裡幾片」，不算百分比：3 片裡 2 片寫成 66.67% 看起來很精確，其實多一片就差很多。
 
 ## 實作上的幾個決定
 
@@ -200,6 +202,7 @@ dotnet run --project src/AoiTracker.Api --urls http://localhost:5080
 | GET | `/api/images/{id}/content` | 影像檔本身 |
 | POST | `/api/images/{id}/assessment` | 重新排進 AI 初判佇列，回 202（上次失敗、當時沒設定金鑰、或處理中超過一分鐘）；限品管人員；還在排隊或別人正在初判回 409 |
 | GET | `/api/reports/ai-agreement` | AI 建議與人工複判的一致率 |
+| GET | `/api/reports/ai-evaluation` | AI 初判評估：依缺陷類型的混淆矩陣、類型是否一致、信心門檻 0.5／0.7／0.9 的涵蓋率與一致率；分母不到 30 片時 `rate` 是 null |
 | GET | `/api/machines` | 機台清單 |
 | GET | `/healthz/live`、`/healthz/ready` | 健康檢查（ready 會確認資料庫），不用登入 |
 
