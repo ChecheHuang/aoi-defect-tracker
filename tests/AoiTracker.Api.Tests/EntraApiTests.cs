@@ -625,6 +625,43 @@ public sealed class EntraApiTests(ApiFixture fixture) : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, (await SignIn(factory, n => FakeEntra.IdToken(n, NewOid()))).StatusCode);
     }
+
+    [Fact]
+    public async Task 多租用戶_只有主租用戶的AOI_QA採信_其他租用戶帶AOI_QA或列在oid對照表仍是檢視者()
+    {
+        var otherTenantOid = NewOid();
+        await using var multi = EntraFactory(o =>
+        {
+            o.ClientId = FakeEntra.ClientId;
+            o.TenantId = "organizations";
+            o.AllowedTenantIds = $"{FakeEntra.TenantId},{FakeEntra.OtherTenantId}";
+            o.HomeTenantId = FakeEntra.TenantId;
+            o.ObjectIdRoles = $"{otherTenantOid}=Qa";
+        }, metadataIssuer: FakeEntra.IssuerTemplate);
+
+        var homeQa = await Json(await SignIn(multi, n => FakeEntra.IdToken(n, NewOid(), tenantId: FakeEntra.TenantId, roles: ["AOI.QA"])));
+        var otherWithRole = await Json(await SignIn(multi, n => FakeEntra.IdToken(n, NewOid(), tenantId: FakeEntra.OtherTenantId, roles: ["AOI.QA"])));
+        var otherInOidMap = await Json(await SignIn(multi, n => FakeEntra.IdToken(n, otherTenantOid, tenantId: FakeEntra.OtherTenantId)));
+
+        Assert.Equal("Qa", homeQa.GetProperty("role").GetString());
+        Assert.Equal("Viewer", otherWithRole.GetProperty("role").GetString());
+        Assert.Equal("Viewer", otherInOidMap.GetProperty("role").GetString());
+    }
+
+    [Fact]
+    public async Task 多租用戶沒設主租用戶_帶AOI_QA也是檢視者()
+    {
+        await using var multi = EntraFactory(o =>
+        {
+            o.ClientId = FakeEntra.ClientId;
+            o.TenantId = "organizations";
+            o.AllowedTenantIds = FakeEntra.TenantId;
+        }, metadataIssuer: FakeEntra.IssuerTemplate);
+
+        var body = await Json(await SignIn(multi, n => FakeEntra.IdToken(n, NewOid(), tenantId: FakeEntra.TenantId, roles: ["AOI.QA"])));
+
+        Assert.Equal("Viewer", body.GetProperty("role").GetString());
+    }
 }
 
 /// <summary>假的 Entra OIDC 端點：回 metadata 與 JWKS，記下被抓了幾次；IsDown 時模擬連不上。</summary>

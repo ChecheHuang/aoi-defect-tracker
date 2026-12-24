@@ -212,7 +212,7 @@ ENTRA_OBJECT_ID_ROLES=<oid>=Qa
 
 不需要 client secret：前端是公開用戶端（PKCE），後端只用 Entra 公開的金鑰驗簽章。
 
-多個租用戶（例如集團裡幾家子公司各有租用戶）時，`ENTRA_TENANT_ID=organizations`（不支援 `common`：它還會收 Microsoft 個人帳號），並在 `ENTRA_ALLOWED_TENANT_IDS` 用逗號列出允許的租用戶 ID。**這份清單是必填的**：任何人都能免費自建一個 Entra 租用戶，`organizations` 不加限制等於誰都能登入，而且對方的管理員還能替自己指派 `AOI.QA` 變成品管人員；沒列清單的話 API 不會啟動。Microsoft 個人帳號（outlook.com 等）共用的租用戶 `9188040d-6c67-4c5b-b112-36a304b66dad` 也是任何人都能申請，不能列進清單（列了 API 不會啟動），`ENTRA_TENANT_ID` 也不能填 `common`、`consumers`。
+多個租用戶（例如集團裡幾家子公司各有租用戶）時，`ENTRA_TENANT_ID=organizations`（不支援 `common`：它還會收 Microsoft 個人帳號），並在 `ENTRA_ALLOWED_TENANT_IDS` 用逗號列出允許的租用戶 ID。**這份清單是必填的**：任何人都能免費自建一個 Entra 租用戶，`organizations` 不加限制等於誰都能登入，而且對方的管理員還能替自己指派 `AOI.QA` 變成品管人員；沒列清單的話 API 不會啟動。角色也只採信自己公司的租用戶：`ENTRA_HOME_TENANT_ID` 填自己的租用戶 ID（要在清單裡），只有這個租用戶的人看 App Roles 與 `ENTRA_OBJECT_ID_ROLES`；其他允許的租用戶就算帶著 `AOI.QA` 也一律是檢視者，因為那個角色是對方的管理員指派的。沒填 `ENTRA_HOME_TENANT_ID` 時，多租用戶模式下所有人都是檢視者。單一租用戶不用填，主租用戶就是 `ENTRA_TENANT_ID`。Microsoft 個人帳號（outlook.com 等）共用的租用戶 `9188040d-6c67-4c5b-b112-36a304b66dad` 也是任何人都能申請，不能列進清單（列了 API 不會啟動），`ENTRA_TENANT_ID` 也不能填 `common`、`consumers`。
 
 設定改完 `docker compose up -d` 重建 API 容器就生效（前端不用重建：client id 與 authority 是從 `GET /api/auth/config` 讀的）。`ENTRA_CLIENT_ID` 寫成大寫或前後有空白沒關係，會正規化成小寫 GUID 再比對 `aud`。有填、其他欄位不對（不是 GUID、角色對照表寫錯、oid 對照表寫成 email）時 API 啟動失敗，log 會列出是哪個欄位。登入頁讀不到 `/api/auth/config`（API 5xx 或連不上）時會顯示「Microsoft 帳號登入暫時無法使用」，不會默默把按鈕藏起來。
 
@@ -220,7 +220,7 @@ ENTRA_OBJECT_ID_ROLES=<oid>=Qa
 
 登入端點（`/api/auth/login`、`/api/auth/entra`、`/api/auth/entra/nonce`）依來源 IP 限流，三個合計每分鐘 30 次（`Auth:RateLimit:PermitPerMinute`），超過回 429 並帶 `Retry-After`。在 Nginx 後面時，來源 IP 取自 `X-Forwarded-For`，但只相信 `ReverseProxy:KnownNetworks`（compose 預設是 Docker 的私有網段）送來的標頭、只取 Nginx 附加的最後一個位址；使用者自己帶的 `X-Forwarded-For` 換不到新的額度。所以 API 的埠號（5080）不要對外開放，只讓 Nginx 連。
 
-- 沒有 Entra 租用戶也能測後端：`dotnet test --filter EntraApiTests` 用本地產生的 RSA 金鑰簽假的 ID token，OIDC metadata 換成固定的設定、或用假的 HTTP 端點餵給真的 `ConfigurationManager`，不會連 Microsoft。涵蓋正確登入、錯 `aud`、錯 `iss`、別的租用戶、個人帳號租用戶、多租用戶的允許清單內外、過期、簽發超過 10 分鐘、簽章錯、竄改內容、`alg: none`、alg confusion（拿公鑰 PEM 當 HS256 密鑰簽）、access token 冒充（`scp`、`idtyp`、`azp`、`appid`）、簽章金鑰屬於別的租用戶、沒有 nonce、偽造或過期的 nonce、同一張 token 換兩次、驗證失敗不會作廢 nonce、ClientId 大小寫與空白、亂填 `kid`、Microsoft 連不上、未啟用、設定錯誤時啟動失敗、第一次登入建帳號、再次登入沿用、App Role 與 oid 的角色對應與降級、同時第一次登入、有 Microsoft 帳號時 migration 回滾再升級、登入限流（含 Nginx 後面的 `X-Forwarded-For`）。
+- 沒有 Entra 租用戶也能測後端：`dotnet test --filter EntraApiTests` 用本地產生的 RSA 金鑰簽假的 ID token，OIDC metadata 換成固定的設定、或用假的 HTTP 端點餵給真的 `ConfigurationManager`，不會連 Microsoft。涵蓋正確登入、錯 `aud`、錯 `iss`、別的租用戶、個人帳號租用戶、多租用戶的允許清單內外、過期、簽發超過 10 分鐘、簽章錯、竄改內容、`alg: none`、alg confusion（拿公鑰 PEM 當 HS256 密鑰簽）、access token 冒充（`scp`、`idtyp`、`azp`、`appid`）、簽章金鑰屬於別的租用戶、沒有 nonce、偽造或過期的 nonce、同一張 token 換兩次、驗證失敗不會作廢 nonce、ClientId 大小寫與空白、亂填 `kid`、Microsoft 連不上、未啟用、設定錯誤時啟動失敗、第一次登入建帳號、再次登入沿用、App Role 與 oid 的角色對應與降級、多租用戶時其他租用戶的 `AOI.QA` 不採信、同時第一次登入、有 Microsoft 帳號時 migration 回滾再升級、登入限流（含 Nginx 後面的 `X-Forwarded-For`）。
 - 有租用戶的話：照上面設定後用 `http://localhost:8080` 登入，`/api/auth/me` 的 `username` 是 `entra-<oid>`；在企業應用程式把自己指派到 `AOI.QA`，登出再登入就看得到匯入頁。
 
 ## 換成 SQL Server

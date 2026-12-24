@@ -25,6 +25,12 @@ public sealed class EntraOptions
     /// <summary>多租用戶時允許登入的租用戶 ID，逗號分隔。</summary>
     public string? AllowedTenantIds { get; set; }
 
+    /// <summary>
+    /// 多租用戶時，哪一個租用戶的 App Roles 與 oid 對照表可以採信（自己公司的租用戶，必須在 AllowedTenantIds 裡）。
+    /// 不設的話多租用戶時所有人都是檢視者。單一租用戶時不用設：主租用戶就是 TenantId。
+    /// </summary>
+    public string? HomeTenantId { get; set; }
+
     /// <summary>App Role → 本系統角色，例如 <c>AOI.QA=Qa</c>。對不上的都是檢視者。</summary>
     public string RoleMap { get; set; } = EntraRoleMap.Default;
 
@@ -55,6 +61,13 @@ public sealed class EntraOptions
             .Select(t => Guid.TryParse(t, out var g) ? g.ToString("D") : t)
             .ToList();
 
+    /// <summary>採信角色的租用戶（小寫 GUID）：單一租用戶是 TenantId，多租用戶是 HomeTenantId；沒有就是 null（大家都是檢視者）。</summary>
+    public string? RoleTenantId()
+    {
+        var text = IsMultiTenant ? HomeTenantId : TenantId;
+        return Guid.TryParse(text, out var tenant) ? tenant.ToString("D") : null;
+    }
+
     /// <summary>不合理的設定列出原因；停用時不檢查其他欄位。</summary>
     public IReadOnlyList<string> Problems()
     {
@@ -67,6 +80,10 @@ public sealed class EntraOptions
                     "多租用戶時 Entra:AllowedTenantIds 必須列出允許的租用戶 ID（GUID，逗號分隔）：任何人都能免費自建一個租用戶，不限制的話等於誰都能登入，還能替自己指派 App Role"),
                 (TrustedTenants().Contains(ConsumerTenantId) || string.Equals(TenantId?.Trim(), ConsumerTenantId, StringComparison.OrdinalIgnoreCase) || ConsumerAliases.Contains(TenantId?.Trim(), StringComparer.OrdinalIgnoreCase),
                     $"不接受 Microsoft 個人帳號（{ConsumerTenantId}、common、consumers）：任何人都能申請個人帳號"),
+                (!string.IsNullOrWhiteSpace(HomeTenantId) && !IsMultiTenant,
+                    "Entra:HomeTenantId 只在多租用戶（organizations）時使用；單一租用戶的主租用戶就是 Entra:TenantId"),
+                (!string.IsNullOrWhiteSpace(HomeTenantId) && IsMultiTenant && (RoleTenantId() is not { } home || !TrustedTenants().Contains(home)),
+                    "Entra:HomeTenantId 必須是 Entra:AllowedTenantIds 裡的其中一個租用戶 ID（GUID）"),
                 (!Uri.TryCreate(Instance, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps, "Entra:Instance 必須是 https 開頭的完整網址"),
             }
             .Where(c => c.IsBad)

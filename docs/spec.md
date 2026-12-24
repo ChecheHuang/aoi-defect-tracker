@@ -103,7 +103,8 @@
 ### Microsoft 登入的角色對應（設定 `Entra:RoleMap`，預設 `AOI.QA=Qa`；`Entra:ObjectIdRoles`，預設空白）
 - `Entra:RoleMap` 格式 `App Role 名稱=Viewer 或 Qa`，逗號分隔；App Role 名稱分大小寫。
 - `Entra:ObjectIdRoles` 格式 `oid=Viewer 或 Qa`，鍵只能是 GUID（不收 email、UPN）。
-- token 的 `roles` 有對得上 `RoleMap` 的就用它，多個取權限最高的（品管人員 > 檢視者）；一個都對不上（或沒有 `roles`）才看 `ObjectIdRoles`；都沒有就是檢視者。
+- 只有主租用戶的人才看角色設定：單一租用戶是 `Entra:TenantId`，多租用戶是 `Entra:HomeTenantId`（沒設就沒有主租用戶）；其他租用戶的人一律是檢視者。
+- 主租用戶的人：token 的 `roles` 有對得上 `RoleMap` 的就用它，多個取權限最高的（品管人員 > 檢視者）；一個都對不上（或沒有 `roles`）才看 `ObjectIdRoles`；都沒有就是檢視者。
 
 ### 良率定義
 - **AOI 良率** = AOI 判 OK 片數 ÷ 總片數

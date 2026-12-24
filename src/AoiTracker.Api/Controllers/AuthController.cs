@@ -101,7 +101,8 @@ public class AuthController(AoiDbContext db, TokenIssuer tokens, IOptions<EntraO
 
         var plan = ExternalAccounts.Plan(identity,
             roleMap: EntraRoleMap.Parse(entraOptions.Value.RoleMap),
-            objectIdRoles: EntraObjectIdRoles.Parse(entraOptions.Value.ObjectIdRoles));
+            objectIdRoles: EntraObjectIdRoles.Parse(entraOptions.Value.ObjectIdRoles),
+            roleTenantId: entraOptions.Value.RoleTenantId());
         var user = await SaveExternalUser(identity, plan, ct);
         return new LoginResponse(tokens.Issue(user), user.Username, user.DisplayName, user.Role);
     }

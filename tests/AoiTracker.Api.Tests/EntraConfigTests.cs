@@ -121,4 +121,40 @@ public sealed class EntraConfigTests
         Assert.Empty(options.Problems());
         Assert.Equal("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", options.Audience);
     }
+
+    [Fact]
+    public void 單一租用戶_主租用戶就是TenantId()
+    {
+        var options = new EntraOptions { ClientId = Guid.NewGuid().ToString(), TenantId = TenantA.ToUpperInvariant() };
+
+        Assert.Equal(TenantA, options.RoleTenantId());
+    }
+
+    [Fact]
+    public void 多租用戶沒設HomeTenantId_沒有主租用戶()
+    {
+        var options = new EntraOptions { ClientId = Guid.NewGuid().ToString(), TenantId = "organizations", AllowedTenantIds = $"{TenantA},{TenantB}" };
+
+        Assert.Empty(options.Problems());
+        Assert.Null(options.RoleTenantId());
+    }
+
+    [Fact]
+    public void 多租用戶的HomeTenantId要在允許清單裡()
+    {
+        var inList = new EntraOptions { ClientId = Guid.NewGuid().ToString(), TenantId = "organizations", AllowedTenantIds = TenantA, HomeTenantId = TenantA };
+        var notInList = new EntraOptions { ClientId = Guid.NewGuid().ToString(), TenantId = "organizations", AllowedTenantIds = TenantA, HomeTenantId = TenantB };
+
+        Assert.Empty(inList.Problems());
+        Assert.Equal(TenantA, inList.RoleTenantId());
+        Assert.Contains(notInList.Problems(), p => p.Contains("Entra:HomeTenantId"));
+    }
+
+    [Fact]
+    public void 單一租用戶設HomeTenantId_啟動要擋下()
+    {
+        var options = new EntraOptions { ClientId = Guid.NewGuid().ToString(), TenantId = TenantA, HomeTenantId = TenantA };
+
+        Assert.Contains(options.Problems(), p => p.Contains("Entra:HomeTenantId"));
+    }
 }

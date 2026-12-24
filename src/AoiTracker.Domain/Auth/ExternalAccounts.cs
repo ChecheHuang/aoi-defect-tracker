@@ -155,11 +155,16 @@ public static class ExternalAccounts
 
     /// <summary>
     /// 帳號（也是複判紀錄的 ReviewedBy）用 oid 產生、固定不變；顯示名稱與角色每次登入都以 Entra 為準。
-    /// 角色：token 裡有對得上的 App Role 就用它（優先）；沒有的話看 oid 對照表；都沒有就是檢視者（最低權限）。
-    /// 在 Entra 拿掉 App Role，下次登入就降成檢視者。
+    /// 角色：只有來自主租用戶（<paramref name="roleTenantId"/>）的人才看 App Roles 與 oid 對照表——
+    /// App Role 是那個租用戶的管理員指派的，別家公司的管理員可以替自己的人指派 AOI.QA，不能採信；
+    /// oid 也只在同一個租用戶裡才唯一。主租用戶的人：有對得上的 App Role 就用它（優先），沒有的話看 oid 對照表；
+    /// 都沒有、或來自其他租用戶，就是檢視者（最低權限）。在 Entra 拿掉 App Role，下次登入就降成檢視者。
     /// </summary>
-    public static ExternalAccountPlan Plan(ExternalIdentity identity, EntraRoleMap roleMap, EntraObjectIdRoles objectIdRoles) =>
+    /// <param name="roleTenantId">採信角色的租用戶（小寫 GUID）；null 代表不採信任何租用戶的角色，所有人都是檢視者。</param>
+    public static ExternalAccountPlan Plan(ExternalIdentity identity, EntraRoleMap roleMap, EntraObjectIdRoles objectIdRoles, string? roleTenantId) =>
         new(Username: EntraUsernamePrefix + identity.ObjectId,
             DisplayName: identity.DisplayName,
-            Role: roleMap.Resolve(identity.Roles) ?? objectIdRoles.Resolve(identity.ObjectId) ?? UserRole.Viewer);
+            Role: identity.TenantId == roleTenantId
+                ? roleMap.Resolve(identity.Roles) ?? objectIdRoles.Resolve(identity.ObjectId) ?? UserRole.Viewer
+                : UserRole.Viewer);
 }

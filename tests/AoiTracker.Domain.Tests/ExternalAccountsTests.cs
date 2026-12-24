@@ -15,7 +15,7 @@ public class ExternalAccountsTests
     private static readonly EntraObjectIdRoles NoObjectIds = EntraObjectIdRoles.Parse("");
 
     private static ExternalAccountPlan Plan(ExternalIdentity identity, EntraObjectIdRoles? objectIdRoles = null) =>
-        ExternalAccounts.Plan(identity, DefaultMap, objectIdRoles ?? NoObjectIds);
+        ExternalAccounts.Plan(identity, DefaultMap, objectIdRoles ?? NoObjectIds, roleTenantId: Tenant);
 
     [Fact]
     public void 沒有任何App_Role_預設是檢視者()
@@ -61,7 +61,7 @@ public class ExternalAccountsTests
         var map = EntraRoleMap.Parse("AOI.QA=Qa,AOI.Viewer=Viewer");
         var objectIds = EntraObjectIdRoles.Parse($"{Oid}=Qa");
 
-        Assert.Equal(UserRole.Viewer, ExternalAccounts.Plan(Identity(["AOI.Viewer"]), map, objectIds).Role);
+        Assert.Equal(UserRole.Viewer, ExternalAccounts.Plan(Identity(["AOI.Viewer"]), map, objectIds, roleTenantId: Tenant).Role);
     }
 
     [Fact]
@@ -145,5 +145,44 @@ public class ExternalAccountsTests
     {
         Assert.NotEmpty(EntraRoleMap.Problems(text));
         Assert.Throws<ArgumentException>(() => EntraRoleMap.Parse(text));
+    }
+
+    private const string OtherTenant = "99999999-2222-3333-4444-555555555555";
+
+    private static ExternalIdentity FromTenant(string tenant, string[] roles) =>
+        ExternalIdentity.FromEntra(tenantId: tenant, objectId: Oid, name: "外部的人", preferredUsername: null, roles: roles);
+
+    [Fact]
+    public void 主租用戶的人_App_Role照常採信()
+    {
+        var plan = ExternalAccounts.Plan(FromTenant(Tenant, ["AOI.QA"]), DefaultMap, NoObjectIds, roleTenantId: Tenant);
+
+        Assert.Equal(UserRole.Qa, plan.Role);
+    }
+
+    [Fact]
+    public void 其他租用戶的人帶著AOI_QA_仍是檢視者()
+    {
+        // App Role 是對方租用戶的管理員指派的，不能決定誰是我們的品管
+        var plan = ExternalAccounts.Plan(FromTenant(OtherTenant, ["AOI.QA"]), DefaultMap, NoObjectIds, roleTenantId: Tenant);
+
+        Assert.Equal(UserRole.Viewer, plan.Role);
+    }
+
+    [Fact]
+    public void 其他租用戶的人oid剛好在對照表裡_仍是檢視者()
+    {
+        // oid 只在同一個租用戶裡唯一
+        var plan = ExternalAccounts.Plan(FromTenant(OtherTenant, []), DefaultMap, EntraObjectIdRoles.Parse($"{Oid}=Qa"), roleTenantId: Tenant);
+
+        Assert.Equal(UserRole.Viewer, plan.Role);
+    }
+
+    [Fact]
+    public void 沒有主租用戶_所有人都是檢視者()
+    {
+        var plan = ExternalAccounts.Plan(FromTenant(Tenant, ["AOI.QA"]), DefaultMap, EntraObjectIdRoles.Parse($"{Oid}=Qa"), roleTenantId: null);
+
+        Assert.Equal(UserRole.Viewer, plan.Role);
     }
 }

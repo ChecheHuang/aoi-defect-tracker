@@ -37,6 +37,7 @@ services:
       Entra__ClientId: ${ENTRA_CLIENT_ID:-}
       Entra__TenantId: ${ENTRA_TENANT_ID:-}
       Entra__AllowedTenantIds: ${ENTRA_ALLOWED_TENANT_IDS:-}
+      Entra__HomeTenantId: ${ENTRA_HOME_TENANT_ID:-}
       Entra__RoleMap: ${ENTRA_ROLE_MAP:-AOI.QA=Qa}
       Entra__ObjectIdRoles: ${ENTRA_OBJECT_ID_ROLES:-}
       # 只相信 Docker 內網（Nginx 所在網段）送來的 X-Forwarded-For，登入限流才能依使用者的 IP 分開算
