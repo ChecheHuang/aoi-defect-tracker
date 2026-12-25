@@ -7,7 +7,7 @@ using Microsoft.Extensions.Options;
 namespace AoiTracker.Api.Alerts;
 
 /// <summary>
-/// 送一則到期的告警（outbox 模式：要送的東西先寫進資料庫，再由這裡送）。送失敗記下原因、排下一次，次數用完就放棄。
+/// 送一則到期的告警（outbox 模式：要送的東西先寫進資料庫，再由這裡送）。送失敗記下原因、排下一次，次數用完就放棄；接收端回 4xx（408、429 除外）直接放棄。
 /// 送到一半程序掛掉的話，租約到了會再送一次：至少送一次（at-least-once），接收端偶爾可能收到重複的。
 /// </summary>
 public sealed class AlertDispatcher(AoiDbContext db, WebhookSender sender, TimeProvider clock, ILogger<AlertDispatcher> logger)
@@ -45,6 +45,11 @@ public sealed class AlertDispatcher(AoiDbContext db, WebhookSender sender, TimeP
         {
             await sender.SendAsync(alert.Message, ct);
             alert.RecordDelivered(clock.GetUtcNow().UtcDateTime);
+        }
+        catch (HttpRequestException e) when (e.StatusCode is { } status && WebhookSender.IsPermanentRejection(status))
+        {
+            logger.LogWarning(e, "告警 {AlertId} 被 webhook 拒收（HTTP {Status}），不再重試", alert.Id, (int?)e.StatusCode);
+            alert.RecordRejected(Describe(e));
         }
         catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or TaskCanceledException)
         {

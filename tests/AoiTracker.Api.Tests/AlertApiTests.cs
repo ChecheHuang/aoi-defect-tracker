@@ -207,6 +207,28 @@ public sealed class AlertApiTests(ApiFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task webhook回4xx_直接放棄_時間到了也不重試()
+    {
+        const string Date = "2026-08-04";
+        _webhook.Status = HttpStatusCode.NotFound;
+
+        await Import(Qa, Csv(date: Date, machine: "AOI-01", tag: "GONE", okCount: 5, ngCount: 5));
+        var rejected = await WaitUntil(async () => (await AlertsOn(Date)).FirstOrDefault(a => a.GetProperty("deliveryStatus").GetString() == "Failed") is { ValueKind: JsonValueKind.Object } a ? (object)a : null, "拒收後放棄");
+
+        var first = (JsonElement)rejected;
+        Assert.Equal((1, "webhook 回應 HTTP 404"), (first.GetProperty("attempts").GetInt32(), first.GetProperty("lastError").GetString()));
+
+        // 對方好了、時間也過了，已放棄的不會再送
+        _webhook.Status = HttpStatusCode.OK;
+        _clock.Advance(TimeSpan.FromMinutes(11));
+        _factory.Services.GetRequiredService<AlertSignal>().Notify();
+        await Task.Delay(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(1, (await AlertsOn(Date)).Single().GetProperty("attempts").GetInt32());
+        Assert.Single(WebhookTexts(Date));
+    }
+
+    [Fact]
     public async Task 複判後誤判率比前幾天突然升高_告警()
     {
         const string Baseline = "2026-08-09";
@@ -237,4 +259,19 @@ public sealed class AlertApiTests(ApiFixture fixture) : IAsyncLifetime
         Assert.False(list.GetProperty("enabled").GetBoolean());
         Assert.Empty(await AlertsOn(Date, main));
     }
+}
+
+/// <summary>拒收的判斷是純函式，不必啟動 API 與資料庫。</summary>
+public sealed class WebhookRejectionTests
+{
+    [Theory]
+    [InlineData(400, true)]
+    [InlineData(401, true)]
+    [InlineData(404, true)]
+    [InlineData(408, false)]
+    [InlineData(429, false)]
+    [InlineData(500, false)]
+    [InlineData(503, false)]
+    public void 只有4xx算拒收_408與429與5xx會重試(int status, bool permanent) =>
+        Assert.Equal(permanent, WebhookSender.IsPermanentRejection((HttpStatusCode)status));
 }

@@ -159,6 +159,18 @@ public class YieldAlertDeliveryTests
     }
 
     [Fact]
+    public void 接收端拒收_第一次就放棄_不再排重試()
+    {
+        var alert = NewAlert();
+        alert.BeginAttempt(Now);
+
+        alert.RecordRejected(error: "webhook 回應 HTTP 404");
+
+        Assert.Equal((AlertDeliveryStatus.Failed, 1, "webhook 回應 HTTP 404"), (alert.DeliveryStatus, alert.Attempts, alert.LastError));
+        Assert.False(YieldAlert.IsDue(status: alert.DeliveryStatus, nextAttemptAtUtc: alert.NextAttemptAtUtc, nowUtc: Now.AddDays(1)));
+    }
+
+    [Fact]
     public void 試滿上限次數都失敗_放棄()
     {
         var alert = NewAlert();

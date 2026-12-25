@@ -5,7 +5,7 @@ public enum AlertDeliveryStatus
     /// <summary>還沒送成功，等下一次嘗試。</summary>
     Pending,
     Delivered,
-    /// <summary>試了 <see cref="YieldAlert.MaxAttempts"/> 次都失敗，放棄。</summary>
+    /// <summary>試了 <see cref="YieldAlert.MaxAttempts"/> 次都失敗，或接收端明確拒收，放棄。</summary>
     Failed,
 }
 
@@ -99,6 +99,13 @@ public class YieldAlert
             return;
         }
         NextAttemptAtUtc = nowUtc + RetryDelay(Attempts);
+    }
+
+    /// <summary>接收端明確拒收（例如網址錯、格式不收）：重送也是同樣結果，直接放棄，不佔用剩下的次數。</summary>
+    public void RecordRejected(string error)
+    {
+        LastError = error.Length > MaxErrorLength ? error[..MaxErrorLength] : error;
+        DeliveryStatus = AlertDeliveryStatus.Failed;
     }
 
     /// <summary>第 n 次失敗後等多久：30 秒、1 分、2 分、4 分…，最多 10 分鐘。</summary>
